@@ -154,6 +154,11 @@ impl TextInput {
                 cx.notify();
                 cx.stop_propagation();
             }
+            "a" if ctrl => {
+                self.cursor = self.value.len();
+                cx.notify();
+                cx.stop_propagation();
+            }
             "v" if ctrl => {
                 if let Some(item) = cx.read_from_clipboard() {
                     if let Some(text) = item.text() {
@@ -303,17 +308,10 @@ impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus_handle.is_focused(window);
         let p = self.palette;
-        let display_text = if self.value.is_empty() {
-            String::new()
-        } else if self.password {
-            "•".repeat(self.value.chars().count())
-        } else {
-            self.value.clone()
-        };
 
         let (before_cursor, after_cursor) = if self.password {
             let chars_before = self.value[..self.cursor.min(self.value.len())].chars().count();
-            let total = display_text.chars().count();
+            let total = self.value.chars().count();
             ("•".repeat(chars_before), "•".repeat(total.saturating_sub(chars_before)))
         } else {
             let c = self.cursor.min(self.value.len());
@@ -328,24 +326,32 @@ impl Render for TextInput {
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down(MouseButton::Left, move |_ev: &MouseDownEvent, window, cx| {
                 window.focus(&focus_for_click, cx);
+                cx.stop_propagation();
             })
-            .h(px(32.0))
-            .px(px(10.0))
+            .h(px(36.0))
+            .px(px(12.0))
             .flex()
             .items_center()
-            .rounded(px(6.0))
-            .bg(p.input_bg)
-            .border_1()
-            .border_color(if focused { p.border_focus } else { p.border })
+            .rounded(px(10.0))
+            .bg(p.surface_container_lowest)
+            .when(focused, |el| el.border_2().border_color(p.primary))
+            .when(!focused, |el| el.border_1().border_color(p.outline_variant))
+            .hover(move |s| {
+                if focused {
+                    s
+                } else {
+                    s.border_color(p.outline)
+                }
+            })
             .text_size(px(13.0))
             .overflow_hidden()
             .cursor_text()
             .child(
                 gpui::canvas(
-                    move |_bounds, window, cx| {
+                    move |bounds, window, cx| {
                         window.handle_input(
                             &entity_for_ime.read(cx).focus_handle,
-                            ElementInputHandler::new(_bounds, entity_for_ime.clone()),
+                            ElementInputHandler::new(bounds, entity_for_ime.clone()),
                             cx,
                         );
                     },
@@ -356,17 +362,17 @@ impl Render for TextInput {
             )
             .child(if self.value.is_empty() && !focused {
                 div()
-                    .text_color(p.text_muted)
+                    .text_color(p.on_surface_muted)
                     .child(self.placeholder.clone())
                     .into_any_element()
             } else {
                 div()
                     .flex()
                     .items_center()
-                    .text_color(p.text_primary)
+                    .text_color(p.on_surface)
                     .child(before_cursor)
                     .when(focused, |el| {
-                        el.child(div().w(px(1.5)).h(px(16.0)).bg(p.accent))
+                        el.child(div().w(px(2.0)).h(px(17.0)).rounded_full().bg(p.primary))
                     })
                     .child(after_cursor)
                     .into_any_element()

@@ -1,10 +1,12 @@
 use crate::session::serial::list_serial_ports;
 use crate::storage::credentials::CredentialStore;
 use crate::storage::sessions::{generate_id, SessionSpec, SessionType};
-use crate::ui::text_input::TextInput;
+use crate::ui::md3;
+use crate::ui::text_input::{TextInput, TextInputEvent};
 use crate::ui::theme::UiPalette;
 use gpui::{
-    div, prelude::*, px, Context, Entity, EventEmitter, MouseButton, SharedString, Window,
+    div, prelude::*, px, Context, Entity, EventEmitter, FontWeight, MouseButton, SharedString,
+    Window,
 };
 
 #[derive(Debug, Clone)]
@@ -49,9 +51,23 @@ pub struct SessionDialog {
 impl EventEmitter<SessionDialogEvent> for SessionDialog {}
 
 impl SessionDialog {
-    pub fn new(existing: Option<SessionSpec>, palette: UiPalette, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        existing: Option<SessionSpec>,
+        initial_type: Option<SessionType>,
+        palette: UiPalette,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let editing_id = existing.as_ref().map(|s| s.id.clone());
-        let mut spec = existing.unwrap_or_default();
+        let mut spec = existing.unwrap_or_else(|| {
+            let mut s = SessionSpec::default();
+            if let Some(ty) = initial_type {
+                s.session_type = ty;
+                if ty == SessionType::Telnet {
+                    s.port = 23;
+                }
+            }
+            s
+        });
         if spec.save_password && spec.password.is_empty() {
             if let Some(pw) = CredentialStore::load(&spec.credential_key()) {
                 spec.password = pw;
@@ -64,18 +80,92 @@ impl SessionDialog {
             spec.serial_port.clone()
         };
 
-        let name_input = cx.new(|cx| TextInput::new("可选，留空自动命名", &spec.name, false, palette, cx));
-        let host_input = cx.new(|cx| TextInput::new("例如 192.168.1.10 或 host.example.com", &spec.host, false, palette, cx));
-        let port_input = cx.new(|cx| TextInput::new("22", spec.port.to_string(), false, palette, cx));
+        let name_input =
+            cx.new(|cx| TextInput::new("可选，留空自动命名", &spec.name, false, palette, cx));
+        let host_input = cx.new(|cx| {
+            TextInput::new(
+                "例如 192.168.1.10 或 host.example.com",
+                &spec.host,
+                false,
+                palette,
+                cx,
+            )
+        });
+        let port_input =
+            cx.new(|cx| TextInput::new("22", spec.port.to_string(), false, palette, cx));
         let user_input = cx.new(|cx| TextInput::new("root", &spec.user, false, palette, cx));
-        let password_input = cx.new(|cx| TextInput::new("可选（留空使用密钥或交互输入）", &spec.password, true, palette, cx));
-        let key_file_input = cx.new(|cx| TextInput::new("例如 ~/.ssh/id_ed25519", &spec.key_file, false, palette, cx));
-        let jump_host_input = cx.new(|cx| TextInput::new("例如 bastion@jump.example.com", &spec.jump_host, false, palette, cx));
-        let remote_cmd_input = cx.new(|cx| TextInput::new("可选，登录后执行的命令", &spec.remote_command, false, palette, cx));
-        let extra_opts_input = cx.new(|cx| TextInput::new("例如 -o StrictHostKeyChecking=no", spec.extra_options.join(" "), false, palette, cx));
+        let password_input = cx.new(|cx| {
+            TextInput::new(
+                "可选（留空使用密钥或交互输入）",
+                &spec.password,
+                true,
+                palette,
+                cx,
+            )
+        });
+        let key_file_input = cx.new(|cx| {
+            TextInput::new("例如 ~/.ssh/id_ed25519", &spec.key_file, false, palette, cx)
+        });
+        let jump_host_input = cx.new(|cx| {
+            TextInput::new(
+                "例如 bastion@jump.example.com",
+                &spec.jump_host,
+                false,
+                palette,
+                cx,
+            )
+        });
+        let remote_cmd_input = cx.new(|cx| {
+            TextInput::new(
+                "可选，登录后执行的命令",
+                &spec.remote_command,
+                false,
+                palette,
+                cx,
+            )
+        });
+        let extra_opts_input = cx.new(|cx| {
+            TextInput::new(
+                "例如 -o StrictHostKeyChecking=no",
+                spec.extra_options.join(" "),
+                false,
+                palette,
+                cx,
+            )
+        });
+        let serial_port_input = cx.new(|cx| {
+            TextInput::new("/dev/ttyUSB0 或 COM3", default_serial, false, palette, cx)
+        });
+        let baud_rate_input =
+            cx.new(|cx| TextInput::new("115200", spec.baud_rate.to_string(), false, palette, cx));
 
-        let serial_port_input = cx.new(|cx| TextInput::new("/dev/ttyUSB0 或 COM3", default_serial, false, palette, cx));
-        let baud_rate_input = cx.new(|cx| TextInput::new("115200", spec.baud_rate.to_string(), false, palette, cx));
+        // Escape on any input closes dialog; Enter on primary inputs submits SaveAndConnect
+        for inp in [
+            &name_input,
+            &host_input,
+            &port_input,
+            &user_input,
+            &password_input,
+            &key_file_input,
+            &jump_host_input,
+            &remote_cmd_input,
+            &extra_opts_input,
+            &serial_port_input,
+            &baud_rate_input,
+        ] {
+            cx.subscribe(inp, |this, _, ev, cx| match ev {
+                TextInputEvent::Escape => cx.emit(SessionDialogEvent::Cancel),
+                TextInputEvent::Submit => match this.build_spec(cx) {
+                    Ok(spec) => cx.emit(SessionDialogEvent::SaveAndConnect(spec)),
+                    Err(e) => {
+                        this.error_msg = Some(e);
+                        cx.notify();
+                    }
+                },
+                TextInputEvent::Changed(_) => {}
+            })
+            .detach();
+        }
 
         Self {
             editing_id,
@@ -119,7 +209,11 @@ impl SessionDialog {
     }
 
     fn build_spec(&self, cx: &Context<Self>) -> Result<SessionSpec, String> {
-        let port_default = if self.session_type == SessionType::Telnet { 23 } else { 22 };
+        let port_default = if self.session_type == SessionType::Telnet {
+            23
+        } else {
+            22
+        };
         let port = self
             .port_input
             .read(cx)
@@ -177,12 +271,13 @@ impl SessionDialog {
         div()
             .flex()
             .items_center()
-            .gap(px(10.0))
+            .gap(px(12.0))
             .child(
                 div()
-                    .w(px(92.0))
+                    .w(px(88.0))
                     .text_size(px(12.5))
-                    .text_color(p.text_secondary)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.on_surface_variant)
                     .child(label),
             )
             .child(div().flex_1().child(input))
@@ -197,32 +292,40 @@ impl Render for SessionDialog {
         } else {
             "新建会话"
         };
-
-        let type_tabs = [SessionType::Ssh, SessionType::Telnet, SessionType::Serial];
+        let type_tabs = [
+            (SessionType::Ssh, "seg-ssh"),
+            (SessionType::Telnet, "seg-telnet"),
+            (SessionType::Serial, "seg-serial"),
+        ];
 
         div()
+            .id("session-dialog-scrim")
             .absolute()
             .inset_0()
             .flex()
             .items_center()
             .justify_center()
-            .bg(p.modal_backdrop)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
+            .bg(p.scrim)
+            .on_click(cx.listener(|_, _, _, cx| {
+                cx.emit(SessionDialogEvent::Cancel);
+            }))
             .child(
                 div()
-                    .w(px(520.0))
-                    .max_w(px(560.0))
-                    .rounded(px(12.0))
-                    .bg(p.panel_bg)
+                    .id("session-dialog-card")
+                    .w(px(560.0))
+                    .max_w(px(600.0))
+                    .rounded(px(24.0))
+                    .bg(p.surface_container_high)
                     .border_1()
-                    .border_color(p.border)
+                    .border_color(p.outline_variant)
                     .shadow_lg()
-                    .p(px(20.0))
+                    .p(px(24.0))
                     .flex()
                     .flex_col()
                     .gap(px(14.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    // Header
                     .child(
                         div()
                             .flex()
@@ -230,59 +333,92 @@ impl Render for SessionDialog {
                             .justify_between()
                             .child(
                                 div()
-                                    .text_size(px(16.0))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(p.text_primary)
-                                    .child(title),
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(19.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.on_surface)
+                                            .child(title),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(p.on_surface_muted)
+                                            .child("配置 SSH、Telnet 或串口连接参数"),
+                                    ),
                             )
                             .child(
                                 div()
-                                    .px(px(8.0))
-                                    .py(px(3.0))
-                                    .rounded(px(5.0))
-                                    .text_color(p.text_muted)
+                                    .id("session-dialog-close")
+                                    .w(px(34.0))
+                                    .h(px(34.0))
+                                    .rounded_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(14.0))
+                                    .text_color(p.on_surface_variant)
                                     .cursor_pointer()
-                                    .hover(|s| s.bg(p.panel_hover))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|_, _, _, cx| {
-                                            cx.emit(SessionDialogEvent::Cancel);
-                                        }),
-                                    )
+                                    .hover(move |s| s.bg(p.state_hover))
+                                    .active(move |s| s.bg(p.state_pressed))
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(SessionDialogEvent::Cancel);
+                                    }))
                                     .child("✕"),
                             ),
                     )
-                    // Protocol tabs
+                    // MD3 Segmented Button Group for protocol
                     .child(
                         div()
                             .flex()
-                            .gap(px(6.0))
-                            .p(px(4.0))
-                            .rounded(px(8.0))
-                            .bg(p.window_bg)
-                            .children(type_tabs.into_iter().map(|ty| {
+                            .h(px(40.0))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(p.outline)
+                            .overflow_hidden()
+                            .children(type_tabs.into_iter().enumerate().map(|(idx, (ty, id))| {
                                 let active = self.session_type == ty;
                                 div()
+                                    .id(id)
                                     .flex_1()
-                                    .py(px(6.0))
-                                    .rounded(px(6.0))
+                                    .h_full()
                                     .flex()
+                                    .items_center()
                                     .justify_center()
+                                    .gap(px(6.0))
+                                    .when(idx > 0, |el| el.border_l_1().border_color(p.outline))
+                                    .bg(if active {
+                                        p.secondary_container
+                                    } else {
+                                        gpui::transparent_black()
+                                    })
+                                    .text_color(if active {
+                                        p.on_secondary_container
+                                    } else {
+                                        p.on_surface_variant
+                                    })
                                     .text_size(px(13.0))
                                     .font_weight(if active {
-                                        gpui::FontWeight::SEMIBOLD
+                                        FontWeight::SEMIBOLD
                                     } else {
-                                        gpui::FontWeight::MEDIUM
+                                        FontWeight::MEDIUM
                                     })
-                                    .bg(if active { p.accent } else { gpui::transparent_black() })
-                                    .text_color(if active { p.accent_fg } else { p.text_secondary })
                                     .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.set_type(ty, cx);
-                                        }),
-                                    )
+                                    .hover(move |s| {
+                                        if active {
+                                            s.bg(p.secondary_container_hover)
+                                        } else {
+                                            s.bg(p.state_hover)
+                                        }
+                                    })
+                                    .active(move |s| s.bg(p.secondary_container_active))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.set_type(ty, cx);
+                                    }))
+                                    .when(active, |el| el.child("✓"))
                                     .child(ty.label())
                             })),
                     )
@@ -294,21 +430,22 @@ impl Render for SessionDialog {
                             div()
                                 .flex()
                                 .gap(px(10.0))
+                                .child(div().flex_1().child(Self::field_row(
+                                    "主机地址",
+                                    self.host_input.clone(),
+                                    p,
+                                )))
                                 .child(
                                     div()
-                                        .flex_1()
-                                        .child(Self::field_row("主机地址", self.host_input.clone(), p)),
-                                )
-                                .child(
-                                    div()
-                                        .w(px(130.0))
+                                        .w(px(136.0))
                                         .flex()
                                         .items_center()
-                                        .gap(px(6.0))
+                                        .gap(px(8.0))
                                         .child(
                                             div()
                                                 .text_size(px(12.5))
-                                                .text_color(p.text_secondary)
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(p.on_surface_variant)
                                                 .child("端口"),
                                         )
                                         .child(div().flex_1().child(self.port_input.clone())),
@@ -317,40 +454,18 @@ impl Render for SessionDialog {
                         .child(Self::field_row("用户名", self.user_input.clone(), p))
                         .child(Self::field_row("密码", self.password_input.clone(), p))
                         .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .pl(px(102.0))
-                                .cursor_pointer()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.save_password = !this.save_password;
-                                        cx.notify();
-                                    }),
+                            div().pl(px(100.0)).child(
+                                md3::toggle_switch(
+                                    "ssh-save-pw-switch",
+                                    self.save_password,
+                                    "保存到系统钥匙串（SSH_ASKPASS 自动登录）",
+                                    p,
                                 )
-                                .child(
-                                    div()
-                                        .w(px(16.0))
-                                        .h(px(16.0))
-                                        .rounded(px(4.0))
-                                        .border_1()
-                                        .border_color(if self.save_password { p.accent } else { p.border })
-                                        .bg(if self.save_password { p.accent } else { p.input_bg })
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_size(px(11.0))
-                                        .text_color(p.accent_fg)
-                                        .child(if self.save_password { "✓" } else { "" }),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(12.5))
-                                        .text_color(p.text_secondary)
-                                        .child("将密码保存到系统钥匙串（SSH_ASKPASS 自动登录）"),
-                                ),
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.save_password = !this.save_password;
+                                    cx.notify();
+                                })),
+                            ),
                         )
                         .child(Self::field_row("私钥文件", self.key_file_input.clone(), p))
                         .child(Self::field_row("跳板机 (-J)", self.jump_host_input.clone(), p))
@@ -365,6 +480,9 @@ impl Render for SessionDialog {
                     // Serial fields
                     .when(self.session_type == SessionType::Serial, |el| {
                         let ports = self.detected_ports.clone();
+                        let current_serial = self.serial_port_input.read(cx).value().trim().to_string();
+                        let current_baud = self.baud_rate_input.read(cx).value().trim().to_string();
+
                         el.child(
                             div()
                                 .flex()
@@ -376,313 +494,203 @@ impl Render for SessionDialog {
                                     p,
                                 )))
                                 .child(
-                                    div()
-                                        .px(px(10.0))
-                                        .h(px(32.0))
-                                        .rounded(px(6.0))
-                                        .bg(p.panel_hover)
-                                        .flex()
-                                        .items_center()
-                                        .text_size(px(12.0))
-                                        .text_color(p.text_primary)
-                                        .cursor_pointer()
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _, _, cx| {
-                                                this.detected_ports = list_serial_ports();
-                                                cx.notify();
-                                            }),
-                                        )
-                                        .child("扫描"),
+                                    md3::tonal_button("serial-scan-btn", "扫描串口", p).on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.detected_ports = list_serial_ports();
+                                            cx.notify();
+                                        }),
+                                    ),
                                 ),
                         )
                         .when(!ports.is_empty(), |el| {
                             el.child(
                                 div()
-                                    .pl(px(102.0))
+                                    .pl(px(100.0))
                                     .flex()
                                     .flex_wrap()
                                     .gap(px(6.0))
-                                    .children(ports.into_iter().map(|port_name| {
+                                    .children(ports.into_iter().enumerate().map(|(i, port_name)| {
+                                        let selected = current_serial == port_name;
                                         let pn = port_name.clone();
-                                        div()
-                                            .px(px(8.0))
-                                            .py(px(3.0))
-                                            .rounded(px(4.0))
-                                            .bg(p.window_bg)
-                                            .border_1()
-                                            .border_color(p.border)
-                                            .text_size(px(11.5))
-                                            .text_color(p.text_secondary)
-                                            .cursor_pointer()
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(move |this, _, _, cx| {
-                                                    this.serial_port_input.update(cx, |inp, cx| {
-                                                        inp.set_value(pn.clone(), cx);
-                                                    });
-                                                }),
-                                            )
-                                            .child(port_name)
+                                        md3::filter_chip(
+                                            SharedString::from(format!("ser-port-{i}")),
+                                            port_name,
+                                            selected,
+                                            p,
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.serial_port_input.update(cx, |inp, cx| {
+                                                inp.set_value(pn.clone(), cx);
+                                            });
+                                        }))
                                     })),
                             )
                         })
                         .child(Self::field_row("波特率", self.baud_rate_input.clone(), p))
                         .child(
                             div()
+                                .pl(px(100.0))
                                 .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .pl(px(102.0))
-                                .children([9600u32, 19200, 38400, 57600, 115200, 921600].into_iter().map(|b| {
-                                    div()
-                                        .px(px(7.0))
-                                        .py(px(2.0))
-                                        .rounded(px(4.0))
-                                        .bg(p.window_bg)
-                                        .border_1()
-                                        .border_color(p.border)
-                                        .text_size(px(11.0))
-                                        .text_color(p.text_secondary)
-                                        .cursor_pointer()
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |this, _, _, cx| {
+                                .flex_wrap()
+                                .gap(px(6.0))
+                                .children(
+                                    [9600u32, 19200, 38400, 57600, 115200, 921600]
+                                        .into_iter()
+                                        .map(|b| {
+                                            let bs = b.to_string();
+                                            let selected = current_baud == bs;
+                                            md3::filter_chip(
+                                                SharedString::from(format!("baud-{b}")),
+                                                bs.clone(),
+                                                selected,
+                                                p,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.baud_rate_input.update(cx, |inp, cx| {
                                                     inp.set_value(b.to_string(), cx);
                                                 });
-                                            }),
-                                        )
-                                        .child(b.to_string())
-                                })),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(12.0))
-                                .pl(px(102.0))
-                                .text_size(px(12.0))
-                                .text_color(p.text_secondary)
-                                .child(
-                                    div()
-                                        .px(px(8.0))
-                                        .py(px(4.0))
-                                        .rounded(px(5.0))
-                                        .bg(p.window_bg)
-                                        .cursor_pointer()
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _, _, cx| {
-                                                this.data_bits = match this.data_bits {
-                                                    8 => 7,
-                                                    7 => 6,
-                                                    6 => 5,
-                                                    _ => 8,
-                                                };
-                                                cx.notify();
-                                            }),
-                                        )
-                                        .child(format!("数据位: {}", self.data_bits)),
-                                )
-                                .child(
-                                    div()
-                                        .px(px(8.0))
-                                        .py(px(4.0))
-                                        .rounded(px(5.0))
-                                        .bg(p.window_bg)
-                                        .cursor_pointer()
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _, _, cx| {
-                                                this.parity = match this.parity.as_str() {
-                                                    "none" => "odd".into(),
-                                                    "odd" => "even".into(),
-                                                    _ => "none".into(),
-                                                };
-                                                cx.notify();
-                                            }),
-                                        )
-                                        .child(format!("校验: {}", self.parity)),
-                                )
-                                .child(
-                                    div()
-                                        .px(px(8.0))
-                                        .py(px(4.0))
-                                        .rounded(px(5.0))
-                                        .bg(p.window_bg)
-                                        .cursor_pointer()
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _, _, cx| {
-                                                this.stop_bits = if this.stop_bits == 1 { 2 } else { 1 };
-                                                cx.notify();
-                                            }),
-                                        )
-                                        .child(format!("停止位: {}", self.stop_bits)),
-                                )
-                                .child(
-                                    div()
-                                        .px(px(8.0))
-                                        .py(px(4.0))
-                                        .rounded(px(5.0))
-                                        .bg(p.window_bg)
-                                        .cursor_pointer()
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _, _, cx| {
-                                                this.flow_control = match this.flow_control.as_str() {
-                                                    "none" => "software".into(),
-                                                    "software" => "hardware".into(),
-                                                    _ => "none".into(),
-                                                };
-                                                cx.notify();
-                                            }),
-                                        )
-                                        .child(format!("流控: {}", self.flow_control)),
+                                            }))
+                                        }),
                                 ),
                         )
                         .child(
                             div()
+                                .pl(px(100.0))
                                 .flex()
-                                .items_center()
+                                .flex_wrap()
                                 .gap(px(8.0))
-                                .pl(px(102.0))
-                                .cursor_pointer()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.local_echo = !this.local_echo;
+                                .child(
+                                    md3::filter_chip(
+                                        "ser-databits",
+                                        format!("数据位: {}", self.data_bits),
+                                        false,
+                                        p,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.data_bits = match this.data_bits {
+                                            8 => 7,
+                                            7 => 6,
+                                            6 => 5,
+                                            _ => 8,
+                                        };
                                         cx.notify();
-                                    }),
+                                    })),
                                 )
                                 .child(
-                                    div()
-                                        .w(px(16.0))
-                                        .h(px(16.0))
-                                        .rounded(px(4.0))
-                                        .border_1()
-                                        .border_color(if self.local_echo { p.accent } else { p.border })
-                                        .bg(if self.local_echo { p.accent } else { p.input_bg })
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_size(px(11.0))
-                                        .text_color(p.accent_fg)
-                                        .child(if self.local_echo { "✓" } else { "" }),
+                                    md3::filter_chip(
+                                        "ser-parity",
+                                        format!("校验: {}", self.parity),
+                                        false,
+                                        p,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.parity = match this.parity.as_str() {
+                                            "none" => "odd".into(),
+                                            "odd" => "even".into(),
+                                            _ => "none".into(),
+                                        };
+                                        cx.notify();
+                                    })),
                                 )
                                 .child(
-                                    div()
-                                        .text_size(px(12.5))
-                                        .text_color(p.text_secondary)
-                                        .child("本地回显 (Local Echo)"),
+                                    md3::filter_chip(
+                                        "ser-stopbits",
+                                        format!("停止位: {}", self.stop_bits),
+                                        false,
+                                        p,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.stop_bits = if this.stop_bits == 1 { 2 } else { 1 };
+                                        cx.notify();
+                                    })),
+                                )
+                                .child(
+                                    md3::filter_chip(
+                                        "ser-flow",
+                                        format!("流控: {}", self.flow_control),
+                                        false,
+                                        p,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.flow_control = match this.flow_control.as_str() {
+                                            "none" => "software".into(),
+                                            "software" => "hardware".into(),
+                                            _ => "none".into(),
+                                        };
+                                        cx.notify();
+                                    })),
                                 ),
+                        )
+                        .child(
+                            div().pl(px(100.0)).child(
+                                md3::toggle_switch(
+                                    "ser-echo-switch",
+                                    self.local_echo,
+                                    "本地回显 (Local Echo)",
+                                    p,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.local_echo = !this.local_echo;
+                                    cx.notify();
+                                })),
+                            ),
                         )
                     })
+                    // Error banner
                     .when_some(self.error_msg.clone(), |el, msg| {
                         el.child(
                             div()
-                                .px(px(10.0))
-                                .py(px(6.0))
-                                .rounded(px(6.0))
-                                .bg(p.danger_bg)
-                                .text_size(px(12.0))
-                                .text_color(p.danger)
+                                .px(px(14.0))
+                                .py(px(8.0))
+                                .rounded(px(12.0))
+                                .bg(p.error_container)
+                                .text_size(px(12.5))
+                                .text_color(p.on_error_container)
                                 .child(SharedString::from(msg)),
                         )
                     })
-                    // Footer buttons
+                    // MD3 Footer action bar
                     .child(
                         div()
-                            .pt(px(6.0))
+                            .pt(px(8.0))
+                            .border_t_1()
+                            .border_color(p.outline_variant)
                             .flex()
                             .items_center()
                             .justify_end()
                             .gap(px(8.0))
-                            .child(
-                                div()
-                                    .px(px(14.0))
-                                    .py(px(7.0))
-                                    .rounded(px(6.0))
-                                    .bg(p.panel_hover)
-                                    .text_size(px(13.0))
-                                    .text_color(p.text_primary)
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|_, _, _, cx| {
-                                            cx.emit(SessionDialogEvent::Cancel);
-                                        }),
-                                    )
-                                    .child("取消"),
-                            )
-                            .child(
-                                div()
-                                    .px(px(14.0))
-                                    .py(px(7.0))
-                                    .rounded(px(6.0))
-                                    .bg(p.panel_hover)
-                                    .text_size(px(13.0))
-                                    .text_color(p.text_primary)
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, _, cx| match this.build_spec(cx) {
-                                            Ok(spec) => cx.emit(SessionDialogEvent::ConnectOnly(spec)),
-                                            Err(e) => {
-                                                this.error_msg = Some(e);
-                                                cx.notify();
-                                            }
-                                        }),
-                                    )
-                                    .child("直接连接"),
-                            )
-                            .child(
-                                div()
-                                    .px(px(14.0))
-                                    .py(px(7.0))
-                                    .rounded(px(6.0))
-                                    .bg(p.panel_hover)
-                                    .text_size(px(13.0))
-                                    .text_color(p.text_primary)
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, _, cx| match this.build_spec(cx) {
-                                            Ok(spec) => cx.emit(SessionDialogEvent::SaveOnly(spec)),
-                                            Err(e) => {
-                                                this.error_msg = Some(e);
-                                                cx.notify();
-                                            }
-                                        }),
-                                    )
-                                    .child("仅保存"),
-                            )
-                            .child(
-                                div()
-                                    .px(px(16.0))
-                                    .py(px(7.0))
-                                    .rounded(px(6.0))
-                                    .bg(p.accent)
-                                    .hover(|s| s.bg(p.accent_hover))
-                                    .text_size(px(13.0))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(p.accent_fg)
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, _, cx| match this.build_spec(cx) {
-                                            Ok(spec) => {
-                                                cx.emit(SessionDialogEvent::SaveAndConnect(spec))
-                                            }
-                                            Err(e) => {
-                                                this.error_msg = Some(e);
-                                                cx.notify();
-                                            }
-                                        }),
-                                    )
-                                    .child("保存并连接"),
-                            ),
+                            .child(md3::text_button("dlg-cancel", "取消", p).on_click(cx.listener(
+                                |_, _, _, cx| {
+                                    cx.emit(SessionDialogEvent::Cancel);
+                                },
+                            )))
+                            .child(md3::outlined_button("dlg-connect-only", "仅连接", p).on_click(
+                                cx.listener(|this, _, _, cx| match this.build_spec(cx) {
+                                    Ok(spec) => cx.emit(SessionDialogEvent::ConnectOnly(spec)),
+                                    Err(e) => {
+                                        this.error_msg = Some(e);
+                                        cx.notify();
+                                    }
+                                }),
+                            ))
+                            .child(md3::tonal_button("dlg-save-only", "仅保存", p).on_click(
+                                cx.listener(|this, _, _, cx| match this.build_spec(cx) {
+                                    Ok(spec) => cx.emit(SessionDialogEvent::SaveOnly(spec)),
+                                    Err(e) => {
+                                        this.error_msg = Some(e);
+                                        cx.notify();
+                                    }
+                                }),
+                            ))
+                            .child(md3::filled_button("dlg-save-connect", "保存并连接", p).on_click(
+                                cx.listener(|this, _, _, cx| match this.build_spec(cx) {
+                                    Ok(spec) => cx.emit(SessionDialogEvent::SaveAndConnect(spec)),
+                                    Err(e) => {
+                                        this.error_msg = Some(e);
+                                        cx.notify();
+                                    }
+                                }),
+                            )),
                     ),
             )
     }

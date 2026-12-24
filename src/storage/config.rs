@@ -28,9 +28,18 @@ impl ThemeMode {
     pub fn label(self) -> &'static str {
         match self {
             Self::System => "跟随系统",
-            Self::Auto => "按时间自动",
+            Self::Auto => "按时间",
             Self::Light => "浅色",
             Self::Dark => "深色",
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::System => "◐",
+            Self::Auto => "◔",
+            Self::Light => "☀",
+            Self::Dark => "☾",
         }
     }
 
@@ -57,10 +66,52 @@ impl ThemeMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ColorSeed {
+    #[default]
+    Violet,
+    Ocean,
+    Emerald,
+    Rose,
+}
+
+impl ColorSeed {
+    pub const ALL: [Self; 4] = [Self::Violet, Self::Ocean, Self::Emerald, Self::Rose];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Violet => "紫罗兰",
+            Self::Ocean => "深海蓝",
+            Self::Emerald => "翡翠青",
+            Self::Rose => "玫瑰金",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Violet => Self::Ocean,
+            Self::Ocean => Self::Emerald,
+            Self::Emerald => Self::Rose,
+            Self::Rose => Self::Violet,
+        }
+    }
+
+    pub fn swatch_rgb(self) -> u32 {
+        match self {
+            Self::Violet => 0x8b6eff,
+            Self::Ocean => 0x4285f4,
+            Self::Emerald => 0x26a67a,
+            Self::Rose => 0xe0607e,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
     pub theme_mode: ThemeMode,
+    pub color_seed: ColorSeed,
     pub sidebar_width: f32,
     pub sidebar_visible: bool,
     pub terminal_font_family: String,
@@ -73,7 +124,8 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             theme_mode: ThemeMode::System,
-            sidebar_width: 248.0,
+            color_seed: ColorSeed::Violet,
+            sidebar_width: 268.0,
             sidebar_visible: true,
             terminal_font_family: "JetBrains Mono NL".to_string(),
             terminal_font_size: 13.5,
@@ -102,7 +154,7 @@ impl AppConfig {
             return Self::default();
         };
         let mut cfg: Self = serde_json::from_str(&raw).unwrap_or_default();
-        cfg.sidebar_width = cfg.sidebar_width.clamp(160.0, 520.0);
+        cfg.sidebar_width = cfg.sidebar_width.clamp(190.0, 520.0);
         cfg.terminal_font_size = cfg.terminal_font_size.clamp(8.0, 36.0);
         cfg.scrollback_lines = cfg.scrollback_lines.clamp(500, 100_000);
         cfg
@@ -138,11 +190,12 @@ mod tests {
     }
 
     #[test]
-    fn config_roundtrip() {
+    fn config_roundtrip_with_color_seed() {
         let dir = std::env::temp_dir().join(format!("vx_cfg_test_{}", std::process::id()));
         let path = dir.join("config.json");
         let cfg = AppConfig {
             theme_mode: ThemeMode::Light,
+            color_seed: ColorSeed::Ocean,
             sidebar_width: 300.0,
             terminal_font_size: 15.0,
             auto_copy_selection: true,
@@ -151,9 +204,22 @@ mod tests {
         cfg.save_to(&path).unwrap();
         let loaded = AppConfig::load_from(&path);
         assert_eq!(loaded.theme_mode, ThemeMode::Light);
+        assert_eq!(loaded.color_seed, ColorSeed::Ocean);
         assert_eq!(loaded.sidebar_width, 300.0);
         assert_eq!(loaded.terminal_font_size, 15.0);
         assert!(loaded.auto_copy_selection);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn color_seed_cycles_through_all_seeds() {
+        let mut s = ColorSeed::Violet;
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            seen.push(s);
+            s = s.next();
+        }
+        assert_eq!(seen, ColorSeed::ALL);
+        assert_eq!(s, ColorSeed::Violet);
     }
 }

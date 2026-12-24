@@ -7,6 +7,7 @@ use crate::term::palette::{
     TERM_SEARCH_MATCH_RGBA, TERM_SELECTION_RGBA,
 };
 use crate::ui::text_input::{TextInput, TextInputEvent};
+use crate::ui::md3;
 use crate::ui::theme::UiPalette;
 use alacritty_terminal::vte::ansi::CursorShape;
 use gpui::{
@@ -619,83 +620,57 @@ impl Render for TerminalView {
                 };
                 el.child(
                     div()
+                        .id("term-search-bar")
                         .absolute()
-                        .top(px(8.0))
-                        .right(px(12.0))
+                        .top(px(12.0))
+                        .right(px(16.0))
                         .flex()
                         .items_center()
                         .gap(px(6.0))
-                        .px(px(10.0))
-                        .py(px(6.0))
-                        .rounded(px(8.0))
-                        .bg(p.panel_bg)
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .rounded(px(16.0))
+                        .bg(p.surface_container_high)
                         .border_1()
-                        .border_color(p.border)
-                        .shadow_md()
-                        .child(div().w(px(210.0)).child(self.search_input.clone()))
+                        .border_color(p.outline_variant)
+                        .shadow_lg()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(div().w(px(220.0)).child(self.search_input.clone()))
                         .child(
                             div()
                                 .text_size(px(12.0))
-                                .text_color(p.text_secondary)
-                                .min_w(px(44.0))
+                                .text_color(p.on_surface_variant)
+                                .min_w(px(48.0))
+                                .flex()
+                                .justify_center()
                                 .child(match_info),
                         )
                         .child(
-                            div()
-                                .px(px(6.0))
-                                .py(px(3.0))
-                                .rounded(px(4.0))
-                                .bg(p.panel_hover)
-                                .text_size(px(12.0))
-                                .text_color(p.text_primary)
-                                .cursor_pointer()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.prev_match(cx);
-                                        cx.stop_propagation();
-                                    }),
-                                )
-                                .child("↑"),
+                            md3::icon_pill_button("search-prev", "↑", false, p)
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.prev_match(cx);
+                                    cx.stop_propagation();
+                                })),
                         )
                         .child(
-                            div()
-                                .px(px(6.0))
-                                .py(px(3.0))
-                                .rounded(px(4.0))
-                                .bg(p.panel_hover)
-                                .text_size(px(12.0))
-                                .text_color(p.text_primary)
-                                .cursor_pointer()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.next_match(cx);
-                                        cx.stop_propagation();
-                                    }),
-                                )
-                                .child("↓"),
+                            md3::icon_pill_button("search-next", "↓", false, p)
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.next_match(cx);
+                                    cx.stop_propagation();
+                                })),
                         )
                         .child(
-                            div()
-                                .px(px(6.0))
-                                .py(px(3.0))
-                                .rounded(px(4.0))
-                                .bg(p.panel_hover)
-                                .text_size(px(12.0))
-                                .text_color(p.text_primary)
-                                .cursor_pointer()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, window, cx| {
-                                        this.search_open = false;
-                                        this.search_matches.clear();
-                                        window.focus(&this.focus_handle, cx);
-                                        cx.notify();
-                                        cx.stop_propagation();
-                                    }),
-                                )
-                                .child("✕"),
+                            md3::icon_pill_button("search-close", "✕", false, p)
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.search_open = false;
+                                    this.search_matches.clear();
+                                    window.focus(&this.focus_handle, cx);
+                                    cx.notify();
+                                    cx.stop_propagation();
+                                })),
                         ),
                 )
             })
@@ -990,33 +965,30 @@ impl Render for TerminalView {
                     .unwrap_or_else(|| "连接已断开".to_string());
                 el.child(
                     div()
-                        .h(px(30.0))
-                        .px(px(12.0))
+                        .h(px(44.0))
+                        .px(px(16.0))
                         .flex()
                         .items_center()
                         .justify_between()
-                        .bg(p.danger_bg)
+                        .bg(p.error_container)
                         .border_t_1()
-                        .border_color(p.border)
-                        .text_size(px(12.0))
-                        .child(div().text_color(p.danger).child(format!("● {reason}")))
+                        .border_color(p.outline_variant)
+                        .text_size(px(12.5))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(
                             div()
-                                .px(px(10.0))
-                                .py(px(3.0))
-                                .rounded(px(4.0))
-                                .bg(p.accent)
-                                .text_color(p.accent_fg)
-                                .cursor_pointer()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, window, cx| {
-                                        this.start_connection(cx);
-                                        window.focus(&this.focus_handle, cx);
-                                        cx.stop_propagation();
-                                    }),
-                                )
-                                .child("按 r 或点击重连"),
+                                .text_color(p.on_error_container)
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(format!("● {reason}")),
+                        )
+                        .child(
+                            md3::filled_button("term-reconnect-btn", "按 r 或点击重连", p)
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.start_connection(cx);
+                                    window.focus(&this.focus_handle, cx);
+                                    cx.stop_propagation();
+                                })),
                         ),
                 )
             })

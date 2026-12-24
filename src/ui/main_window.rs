@@ -2,13 +2,14 @@ use crate::storage::config::{AppConfig, ThemeMode};
 use crate::storage::credentials::CredentialStore;
 use crate::storage::sessions::{SessionSpec, SessionStore, SessionType};
 use crate::ui::font_dialog::{FontDialog, FontDialogEvent};
+use crate::ui::md3;
 use crate::ui::session_dialog::{SessionDialog, SessionDialogEvent};
 use crate::ui::terminal_view::{TerminalView, TerminalViewEvent};
 use crate::ui::text_input::{TextInput, TextInputEvent};
 use crate::ui::theme::UiPalette;
 use gpui::{
-    div, prelude::*, px, Context, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton,
-    MouseMoveEvent, MouseUpEvent, SharedString, Window, WindowAppearance,
+    div, prelude::*, px, rgba, Context, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent,
+    MouseButton, MouseMoveEvent, MouseUpEvent, SharedString, Window, WindowAppearance,
 };
 
 struct TabItem {
@@ -57,10 +58,13 @@ impl MainWindow {
             window.appearance(),
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         );
-        let palette = UiPalette::for_dark(config.theme_mode.resolve_dark(system_dark));
+        let palette = UiPalette::build(
+            config.color_seed,
+            config.theme_mode.resolve_dark(system_dark),
+        );
         let store = SessionStore::load();
 
-        let sidebar_filter = cx.new(|cx| TextInput::new("筛选会话...", "", false, palette, cx));
+        let sidebar_filter = cx.new(|cx| TextInput::new("搜索已保存会话...", "", false, palette, cx));
         cx.subscribe(&sidebar_filter, |this, _, ev, cx| {
             if let TextInputEvent::Changed(text) = ev {
                 this.filter_text = text.to_lowercase();
@@ -69,7 +73,7 @@ impl MainWindow {
         })
         .detach();
 
-        // Periodically re-evaluate Auto (schedule) & System theme every 30s
+        // Periodically re-evaluate Auto (schedule) theme every 30s
         cx.spawn(async move |weak, cx| loop {
             smol::Timer::after(std::time::Duration::from_secs(30)).await;
             let alive = weak
@@ -77,7 +81,7 @@ impl MainWindow {
                     if matches!(this.config.theme_mode, ThemeMode::Auto) {
                         let dark = this.config.theme_mode.resolve_dark(this.palette.is_dark);
                         if dark != this.palette.is_dark {
-                            this.apply_palette(UiPalette::for_dark(dark), cx);
+                            this.apply_palette(UiPalette::build(this.config.color_seed, dark), cx);
                         }
                     }
                     true
@@ -113,9 +117,21 @@ impl MainWindow {
         mw
     }
 
+    fn resolve_palette(&self, window: &Window) -> UiPalette {
+        let system_dark = matches!(
+            window.appearance(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        );
+        UiPalette::build(
+            self.config.color_seed,
+            self.config.theme_mode.resolve_dark(system_dark),
+        )
+    }
+
     fn apply_palette(&mut self, palette: UiPalette, cx: &mut Context<Self>) {
         self.palette = palette;
-        self.sidebar_filter.update(cx, |inp, cx| inp.set_palette(palette, cx));
+        self.sidebar_filter
+            .update(cx, |inp, cx| inp.set_palette(palette, cx));
         for tab in &self.tabs {
             tab.view.update(cx, |v, cx| {
                 v.set_appearance(
@@ -133,12 +149,15 @@ impl MainWindow {
     fn cycle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.config.theme_mode = self.config.theme_mode.next();
         let _ = self.config.save();
-        let system_dark = matches!(
-            window.appearance(),
-            WindowAppearance::Dark | WindowAppearance::VibrantDark
-        );
-        let dark = self.config.theme_mode.resolve_dark(system_dark);
-        self.apply_palette(UiPalette::for_dark(dark), cx);
+        let p = self.resolve_palette(window);
+        self.apply_palette(p, cx);
+    }
+
+    fn cycle_seed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.config.color_seed = self.config.color_seed.next();
+        let _ = self.config.save();
+        let p = self.resolve_palette(window);
+        self.apply_palette(p, cx);
     }
 
     fn update_font_size(&mut self, new_size: f32, cx: &mut Context<Self>) {
@@ -243,16 +262,20 @@ impl MainWindow {
 
     fn active_terminal_view(&self) -> Option<Entity<TerminalView>> {
         let target_id = self.focused_tab_id.or(self.active_tab_id)?;
-        self.tabs.iter().find(|t| t.id == target_id).map(|t| t.view.clone())
+        self.tabs
+            .iter()
+            .find(|t| t.id == target_id)
+            .map(|t| t.view.clone())
     }
 
-    fn open_session_dialog_with_window(
+    fn open_session_dialog(
         &mut self,
         existing: Option<SessionSpec>,
+        initial_type: Option<SessionType>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let dialog = cx.new(|cx| SessionDialog::new(existing, self.palette, cx));
+        let dialog = cx.new(|cx| SessionDialog::new(existing, initial_type, self.palette, cx));
         cx.subscribe_in(&dialog, window, |this, _, ev, window, cx| {
             let event = ev.clone();
             this.session_dialog = None;
@@ -282,24 +305,31 @@ impl MainWindow {
                 &self.config.terminal_font_family,
                 self.config.terminal_font_size,
                 self.config.auto_copy_selection,
+                self.config.theme_mode,
+                self.config.color_seed,
                 self.palette,
                 cx,
             )
         });
-        cx.subscribe_in(&dialog, window, |this, _, ev, _window, cx| {
+        cx.subscribe_in(&dialog, window, |this, _, ev, window, cx| {
             let event = ev.clone();
             this.font_dialog = None;
             if let FontDialogEvent::Apply {
                 font_family,
                 font_size,
                 auto_copy,
+                theme_mode,
+                color_seed,
             } = event
             {
                 this.config.terminal_font_family = font_family;
                 this.config.terminal_font_size = font_size;
                 this.config.auto_copy_selection = auto_copy;
+                this.config.theme_mode = theme_mode;
+                this.config.color_seed = color_seed;
                 let _ = this.config.save();
-                this.apply_palette(this.palette, cx);
+                let p = this.resolve_palette(window);
+                this.apply_palette(p, cx);
             }
             cx.notify();
         })
@@ -324,10 +354,19 @@ impl MainWindow {
         let ctrl = ks.modifiers.control;
         let shift = ks.modifiers.shift;
 
+        // Close open modal on Escape
+        if ks.key == "escape" && (self.session_dialog.is_some() || self.font_dialog.is_some()) {
+            self.session_dialog = None;
+            self.font_dialog = None;
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+
         if ctrl && shift {
             match ks.key.to_ascii_lowercase().as_str() {
                 "n" => {
-                    self.open_session_dialog_with_window(None, window, cx);
+                    self.open_session_dialog(None, None, window, cx);
                     cx.stop_propagation();
                     return;
                 }
@@ -399,19 +438,17 @@ impl MainWindow {
 
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // React to OS theme change when in System mode
         if self.config.theme_mode == ThemeMode::System {
             let sys_dark = matches!(
                 window.appearance(),
                 WindowAppearance::Dark | WindowAppearance::VibrantDark
             );
             if sys_dark != self.palette.is_dark {
-                self.apply_palette(UiPalette::for_dark(sys_dark), cx);
+                self.apply_palette(UiPalette::build(self.config.color_seed, sys_dark), cx);
             }
         }
 
         let p = self.palette;
-
         let filtered_sessions: Vec<SessionSpec> = self
             .store
             .sessions()
@@ -434,20 +471,21 @@ impl Render for MainWindow {
             .split_tab_id
             .and_then(|id| self.tabs.iter().find(|t| t.id == id))
             .map(|t| t.view.clone());
+        let seed_swatch = rgba((self.config.color_seed.swatch_rgb() << 8) | 0xff);
 
         div()
             .size_full()
             .relative()
             .flex()
             .flex_col()
-            .bg(p.window_bg)
-            .text_color(p.text_primary)
+            .bg(p.surface)
+            .text_color(p.on_surface)
             .font_family("JetBrains Mono NL")
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _window, cx| {
                 if this.resizing_sidebar {
-                    let w = f32::from(ev.position.x).clamp(160.0, 520.0);
+                    let w = f32::from(ev.position.x).clamp(190.0, 520.0);
                     this.config.sidebar_width = w;
                     cx.notify();
                 }
@@ -458,68 +496,49 @@ impl Render for MainWindow {
                     let _ = this.config.save();
                 }
             }))
-            // Top bar
+            // MD3 Top App Bar
             .child(
                 div()
-                    .h(px(42.0))
-                    .px(px(10.0))
+                    .h(px(52.0))
+                    .px(px(12.0))
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .bg(p.topbar_bg)
+                    .bg(p.surface_container_low)
                     .border_b_1()
-                    .border_color(p.border)
-                    // Sidebar toggle
+                    .border_color(p.outline_variant)
+                    // Sidebar drawer toggle
                     .child(
-                        div()
-                            .px(px(8.0))
-                            .py(px(5.0))
-                            .rounded(px(6.0))
-                            .bg(p.panel_bg)
-                            .hover(|s| s.bg(p.panel_hover))
-                            .border_1()
-                            .border_color(p.border)
-                            .text_size(px(12.0))
-                            .text_color(p.text_primary)
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.config.sidebar_visible = !this.config.sidebar_visible;
-                                    let _ = this.config.save();
-                                    cx.notify();
-                                }),
-                            )
-                            .child(if self.config.sidebar_visible { "◧ 会话" } else { "◨ 会话" }),
+                        md3::icon_pill_button(
+                            "top-sidebar-toggle",
+                            if self.config.sidebar_visible { "☰ 会话" } else { "☰ 展开" },
+                            self.config.sidebar_visible,
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.config.sidebar_visible = !this.config.sidebar_visible;
+                            let _ = this.config.save();
+                            cx.notify();
+                        })),
                     )
-                    // New session button
-                    .child(
-                        div()
-                            .px(px(10.0))
-                            .py(px(5.0))
-                            .rounded(px(6.0))
-                            .bg(p.accent)
-                            .hover(|s| s.bg(p.accent_hover))
-                            .text_size(px(12.0))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(p.accent_fg)
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
+                    // Quick New Session button when sidebar is collapsed
+                    .when(!self.config.sidebar_visible, |el| {
+                        el.child(
+                            md3::filled_button("top-new-btn", "＋ 新建", p).on_click(
                                 cx.listener(|this, _, window, cx| {
-                                    this.open_session_dialog_with_window(None, window, cx);
+                                    this.open_session_dialog(None, None, window, cx);
                                 }),
-                            )
-                            .child("+ 新建"),
-                    )
-                    // Tab strip
+                            ),
+                        )
+                    })
+                    // MD3 Pill Tab Strip
                     .child(
                         div()
                             .flex_1()
                             .h_full()
                             .flex()
                             .items_center()
-                            .gap(px(4.0))
+                            .gap(px(6.0))
                             .overflow_hidden()
                             .children(self.tabs.iter().map(|tab| {
                                 let id = tab.id;
@@ -533,53 +552,57 @@ impl Render for MainWindow {
                                 };
 
                                 div()
-                                    .h(px(30.0))
-                                    .max_w(px(220.0))
-                                    .px(px(8.0))
-                                    .rounded(px(6.0))
+                                    .id(SharedString::from(format!("tab-{id}")))
+                                    .h(px(34.0))
+                                    .max_w(px(230.0))
+                                    .pl(px(10.0))
+                                    .pr(px(6.0))
+                                    .rounded_full()
                                     .flex()
                                     .items_center()
-                                    .gap(px(6.0))
+                                    .gap(px(7.0))
                                     .bg(if is_active {
-                                        p.panel_active
+                                        p.primary_container
                                     } else if is_split {
-                                        p.panel_hover
+                                        p.secondary_container
                                     } else {
-                                        gpui::transparent_black()
+                                        p.surface_container
                                     })
                                     .border_1()
                                     .border_color(if is_active {
-                                        p.accent
-                                    } else if is_split {
-                                        p.border
+                                        p.primary
                                     } else {
-                                        gpui::transparent_black()
+                                        p.outline_variant
                                     })
-                                    .hover(|s| s.bg(p.panel_hover))
+                                    .hover(move |s| {
+                                        if is_active {
+                                            s.bg(p.primary_container_hover)
+                                        } else {
+                                            s.bg(p.surface_container_high)
+                                        }
+                                    })
+                                    .active(move |s| s.bg(p.primary_container_active))
                                     .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, window, cx| {
-                                            this.active_tab_id = Some(id);
-                                            this.focused_tab_id = Some(id);
-                                            if this.split_tab_id == Some(id) {
-                                                this.split_tab_id = None;
-                                            }
-                                            if let Some(t) = this.tabs.iter().find(|t| t.id == id) {
-                                                let fh = t.view.read(cx).focus_handle(cx);
-                                                window.focus(&fh, cx);
-                                            }
-                                            cx.notify();
-                                        }),
-                                    )
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.active_tab_id = Some(id);
+                                        this.focused_tab_id = Some(id);
+                                        if this.split_tab_id == Some(id) {
+                                            this.split_tab_id = None;
+                                        }
+                                        if let Some(t) = this.tabs.iter().find(|t| t.id == id) {
+                                            let fh = t.view.read(cx).focus_handle(cx);
+                                            window.focus(&fh, cx);
+                                        }
+                                        cx.notify();
+                                    }))
                                     .child(
                                         div()
-                                            .px(px(4.0))
-                                            .py(px(1.0))
-                                            .rounded(px(3.0))
+                                            .px(px(6.0))
+                                            .py(px(1.5))
+                                            .rounded_full()
                                             .bg(bg_b)
                                             .text_size(px(10.0))
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(fg_b)
                                             .child(tab.session_type.badge()),
                                     )
@@ -589,36 +612,47 @@ impl Render for MainWindow {
                                             .overflow_hidden()
                                             .text_size(px(12.0))
                                             .font_weight(if is_active {
-                                                gpui::FontWeight::SEMIBOLD
+                                                FontWeight::SEMIBOLD
                                             } else {
-                                                gpui::FontWeight::NORMAL
+                                                FontWeight::MEDIUM
                                             })
-                                            .text_color(if tab.connected {
-                                                p.text_primary
+                                            .text_color(if !tab.connected {
+                                                p.error
+                                            } else if is_active {
+                                                p.on_primary_container
                                             } else {
-                                                p.danger
+                                                p.on_surface
                                             })
                                             .child(SharedString::from(label)),
                                     )
                                     .child(
                                         div()
-                                            .px(px(4.0))
-                                            .rounded(px(4.0))
+                                            .id(SharedString::from(format!("tab-close-{id}")))
+                                            .w(px(22.0))
+                                            .h(px(22.0))
+                                            .rounded_full()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
                                             .text_size(px(11.0))
-                                            .text_color(p.text_muted)
-                                            .hover(|s| s.bg(p.danger_bg).text_color(p.danger))
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(move |this, _, window, cx| {
-                                                    this.close_tab(id, window, cx);
-                                                    cx.stop_propagation();
-                                                }),
-                                            )
+                                            .text_color(p.on_surface_variant)
+                                            .hover(move |s| {
+                                                s.bg(p.error_container)
+                                                    .text_color(p.on_error_container)
+                                            })
+                                            .active(move |s| s.bg(p.error).text_color(p.on_primary))
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.close_tab(id, window, cx);
+                                                cx.stop_propagation();
+                                            }))
                                             .child("✕"),
                                     )
                             })),
                     )
-                    // Right toolbar actions: Search, Split, Font, Theme
+                    // Right MD3 action pills
                     .child(
                         div()
                             .flex()
@@ -626,93 +660,83 @@ impl Render for MainWindow {
                             .gap(px(6.0))
                             .when(self.active_tab_id.is_some(), |el| {
                                 el.child(
-                                    div()
-                                        .px(px(8.0))
-                                        .py(px(4.0))
-                                        .rounded(px(5.0))
-                                        .bg(p.panel_bg)
-                                        .hover(|s| s.bg(p.panel_hover))
-                                        .border_1()
-                                        .border_color(p.border)
-                                        .text_size(px(11.5))
-                                        .text_color(p.text_secondary)
-                                        .cursor_pointer()
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _, window, cx| {
-                                                if let Some(v) = this.active_terminal_view() {
-                                                    v.update(cx, |tv, cx| tv.toggle_search(window, cx));
-                                                }
-                                            }),
-                                        )
-                                        .child("搜索"),
+                                    md3::icon_pill_button("top-search-btn", "⌕ 搜索", false, p)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            if let Some(v) = this.active_terminal_view() {
+                                                v.update(cx, |tv, cx| tv.toggle_search(window, cx));
+                                            }
+                                        })),
                                 )
                             })
                             .when(self.tabs.len() >= 2, |el| {
                                 let active = self.split_tab_id.is_some();
                                 el.child(
-                                    div()
-                                        .px(px(8.0))
-                                        .py(px(4.0))
-                                        .rounded(px(5.0))
-                                        .bg(if active { p.accent } else { p.panel_bg })
-                                        .border_1()
-                                        .border_color(if active { p.accent } else { p.border })
-                                        .text_size(px(11.5))
-                                        .text_color(if active { p.accent_fg } else { p.text_secondary })
-                                        .cursor_pointer()
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _, _, cx| {
-                                                this.toggle_split(cx);
-                                            }),
-                                        )
-                                        .child("分屏"),
+                                    md3::icon_pill_button("top-split-btn", "◫ 分屏", active, p)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.toggle_split(cx);
+                                        })),
                                 )
                             })
+                            // Material You Color Seed switcher pill
                             .child(
                                 div()
-                                    .px(px(8.0))
-                                    .py(px(4.0))
-                                    .rounded(px(5.0))
-                                    .bg(p.panel_bg)
-                                    .hover(|s| s.bg(p.panel_hover))
-                                    .border_1()
-                                    .border_color(p.border)
-                                    .text_size(px(11.5))
-                                    .text_color(p.text_secondary)
+                                    .id("top-seed-btn")
+                                    .h(px(32.0))
+                                    .px(px(11.0))
+                                    .rounded_full()
+                                    .bg(p.surface_container_high)
+                                    .hover(move |s| s.bg(p.surface_container_highest))
+                                    .active(move |s| s.bg(p.secondary_container))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.on_surface_variant)
                                     .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, window, cx| {
-                                            this.open_font_dialog(window, cx);
-                                        }),
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.cycle_seed(window, cx);
+                                    }))
+                                    .child(
+                                        div()
+                                            .w(px(10.0))
+                                            .h(px(10.0))
+                                            .rounded_full()
+                                            .bg(seed_swatch),
                                     )
-                                    .child(format!("字体 {:.0}", self.config.terminal_font_size)),
+                                    .child(self.config.color_seed.label()),
                             )
+                            // Theme Mode switcher pill
                             .child(
-                                div()
-                                    .px(px(8.0))
-                                    .py(px(4.0))
-                                    .rounded(px(5.0))
-                                    .bg(p.panel_bg)
-                                    .hover(|s| s.bg(p.panel_hover))
-                                    .border_1()
-                                    .border_color(p.border)
-                                    .text_size(px(11.5))
-                                    .text_color(p.text_secondary)
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, window, cx| {
-                                            this.cycle_theme(window, cx);
-                                        }),
-                                    )
-                                    .child(format!("主题: {}", self.config.theme_mode.label())),
+                                md3::icon_pill_button(
+                                    "top-theme-btn",
+                                    format!(
+                                        "{} {}",
+                                        self.config.theme_mode.icon(),
+                                        self.config.theme_mode.label()
+                                    ),
+                                    false,
+                                    p,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.cycle_theme(window, cx);
+                                })),
+                            )
+                            // Appearance & Font settings pill
+                            .child(
+                                md3::icon_pill_button(
+                                    "top-settings-btn",
+                                    format!("⚙ {:.0}px", self.config.terminal_font_size),
+                                    false,
+                                    p,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_font_dialog(window, cx);
+                                })),
                             ),
                     ),
             )
-            // Body: Sidebar + Splitter + Terminal Workspace
+            // Body: MD3 Navigation Drawer + Splitter + Framed Terminal Workspace
             .child(
                 div()
                     .flex_1()
@@ -725,75 +749,144 @@ impl Render for MainWindow {
                                 .h_full()
                                 .flex()
                                 .flex_col()
-                                .bg(p.sidebar_bg)
+                                .bg(p.surface_container_low)
                                 .border_r_1()
-                                .border_color(p.border)
-                                .p(px(10.0))
-                                .gap(px(8.0))
+                                .border_color(p.outline_variant)
+                                .p(px(12.0))
+                                .gap(px(10.0))
+                                // MD3 Extended FAB: + 新建会话
                                 .child(
                                     div()
+                                        .id("sidebar-fab-new")
+                                        .h(px(44.0))
+                                        .px(px(16.0))
+                                        .rounded(px(16.0))
+                                        .bg(p.primary_container)
+                                        .hover(move |s| s.bg(p.primary_container_hover))
+                                        .active(move |s| s.bg(p.primary_container_active))
+                                        .shadow_sm()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .gap(px(8.0))
+                                        .text_size(px(13.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(p.on_primary_container)
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_session_dialog(None, None, window, cx);
+                                        }))
+                                        .child("＋")
+                                        .child("新建会话"),
+                                )
+                                // Search filter input
+                                .child(self.sidebar_filter.clone())
+                                // Section header
+                                .child(
+                                    div()
+                                        .px(px(4.0))
                                         .flex()
                                         .items_center()
                                         .justify_between()
                                         .child(
                                             div()
-                                                .text_size(px(12.0))
-                                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                .text_color(p.text_secondary)
+                                                .text_size(px(11.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(p.on_surface_muted)
                                                 .child(format!(
                                                     "已保存会话 ({})",
                                                     self.store.sessions().len()
                                                 )),
                                         ),
                                 )
-                                .child(self.sidebar_filter.clone())
+                                // Session list
                                 .child(
                                     div()
                                         .flex_1()
                                         .flex()
                                         .flex_col()
-                                        .gap(px(5.0))
+                                        .gap(px(8.0))
                                         .overflow_hidden()
                                         .when(filtered_sessions.is_empty(), |el| {
                                             el.child(
                                                 div()
-                                                    .pt(px(24.0))
+                                                    .mt(px(16.0))
+                                                    .p(px(16.0))
+                                                    .rounded(px(16.0))
+                                                    .bg(p.surface_container)
                                                     .flex()
                                                     .flex_col()
                                                     .items_center()
                                                     .gap(px(6.0))
                                                     .text_size(px(12.0))
-                                                    .text_color(p.text_muted)
-                                                    .child("暂无会话")
-                                                    .child("点击左上角「+ 新建」添加"),
+                                                    .text_color(p.on_surface_muted)
+                                                    .child("暂无已保存会话")
+                                                    .child("点击上方「＋ 新建会话」"),
                                             )
                                         })
                                         .children(filtered_sessions.into_iter().map(|spec| {
-                                            let spec_connect = spec.clone();
+                                            let sid = spec.id.clone();
+                                            let spec_dbl = spec.clone();
+                                            let spec_conn = spec.clone();
                                             let spec_edit = spec.clone();
                                             let id_delete = spec.id.clone();
                                             let (bg_b, fg_b) = self.badge_colors(spec.session_type);
 
                                             div()
-                                                .px(px(9.0))
-                                                .py(px(8.0))
-                                                .rounded(px(7.0))
-                                                .bg(p.panel_bg)
-                                                .hover(|s| s.bg(p.panel_hover))
+                                                .id(SharedString::from(format!("sess-card-{sid}")))
+                                                .p(px(11.0))
+                                                .rounded(px(14.0))
+                                                .bg(p.surface_container)
+                                                .hover(move |s| s.bg(p.surface_container_high))
+                                                .active(move |s| s.bg(p.surface_container_highest))
                                                 .border_1()
-                                                .border_color(p.border)
+                                                .border_color(p.outline_variant)
                                                 .flex()
                                                 .flex_col()
-                                                .gap(px(4.0))
+                                                .gap(px(8.0))
                                                 .cursor_pointer()
                                                 .on_mouse_down(
                                                     MouseButton::Left,
                                                     cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
                                                         if ev.click_count >= 2 {
-                                                            this.open_session(spec_connect.clone(), window, cx);
+                                                            this.open_session(spec_dbl.clone(), window, cx);
                                                         }
                                                     }),
                                                 )
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(7.0))
+                                                        .overflow_hidden()
+                                                        .child(
+                                                            div()
+                                                                .px(px(7.0))
+                                                                .py(px(2.0))
+                                                                .rounded_full()
+                                                                .bg(bg_b)
+                                                                .text_size(px(10.0))
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(fg_b)
+                                                                .child(spec.session_type.badge()),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .overflow_hidden()
+                                                                .text_size(px(13.0))
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(p.on_surface)
+                                                                .child(SharedString::from(spec.display_name())),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.5))
+                                                        .text_color(p.on_surface_muted)
+                                                        .child(SharedString::from(spec.summary())),
+                                                )
+                                                // Explicit MD3 action buttons on every session card
                                                 .child(
                                                     div()
                                                         .flex()
@@ -802,82 +895,98 @@ impl Render for MainWindow {
                                                         .gap(px(6.0))
                                                         .child(
                                                             div()
+                                                                .id(SharedString::from(format!("sess-go-{sid}")))
+                                                                .h(px(26.0))
+                                                                .px(px(12.0))
+                                                                .rounded_full()
+                                                                .bg(p.primary_container)
+                                                                .hover(move |s| s.bg(p.primary_container_hover))
+                                                                .active(move |s| s.bg(p.primary_container_active))
                                                                 .flex()
                                                                 .items_center()
-                                                                .gap(px(6.0))
-                                                                .overflow_hidden()
-                                                                .child(
-                                                                    div()
-                                                                        .px(px(5.0))
-                                                                        .py(px(1.0))
-                                                                        .rounded(px(4.0))
-                                                                        .bg(bg_b)
-                                                                        .text_size(px(10.0))
-                                                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                                        .text_color(fg_b)
-                                                                        .child(spec.session_type.badge()),
-                                                                )
-                                                                .child(
-                                                                    div()
-                                                                        .text_size(px(12.5))
-                                                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                                                        .text_color(p.text_primary)
-                                                                        .child(SharedString::from(spec.display_name())),
-                                                                ),
+                                                                .justify_center()
+                                                                .text_size(px(11.5))
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(p.on_primary_container)
+                                                                .cursor_pointer()
+                                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                                    cx.stop_propagation();
+                                                                })
+                                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                                    this.open_session(spec_conn.clone(), window, cx);
+                                                                    cx.stop_propagation();
+                                                                }))
+                                                                .child("连接"),
                                                         )
                                                         .child(
                                                             div()
                                                                 .flex()
                                                                 .items_center()
-                                                                .gap(px(3.0))
+                                                                .gap(px(4.0))
                                                                 .child(
                                                                     div()
-                                                                        .px(px(5.0))
-                                                                        .py(px(1.0))
-                                                                        .rounded(px(4.0))
+                                                                        .id(SharedString::from(format!("sess-edit-{sid}")))
+                                                                        .h(px(26.0))
+                                                                        .px(px(9.0))
+                                                                        .rounded_full()
+                                                                        .bg(p.surface_container_highest)
+                                                                        .hover(move |s| s.bg(p.secondary_container))
+                                                                        .active(move |s| s.bg(p.secondary_container_active))
+                                                                        .flex()
+                                                                        .items_center()
                                                                         .text_size(px(11.0))
-                                                                        .text_color(p.text_muted)
-                                                                        .hover(|s| s.bg(p.panel_active).text_color(p.text_primary))
-                                                                        .on_mouse_down(
-                                                                            MouseButton::Left,
-                                                                            cx.listener(move |this, _, window, cx| {
-                                                                                this.open_session_dialog_with_window(
-                                                                                    Some(spec_edit.clone()),
-                                                                                    window,
-                                                                                    cx,
-                                                                                );
-                                                                                cx.stop_propagation();
-                                                                            }),
-                                                                        )
-                                                                        .child("改"),
+                                                                        .text_color(p.on_surface_variant)
+                                                                        .cursor_pointer()
+                                                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                                            cx.stop_propagation();
+                                                                        })
+                                                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                                                            this.open_session_dialog(
+                                                                                Some(spec_edit.clone()),
+                                                                                None,
+                                                                                window,
+                                                                                cx,
+                                                                            );
+                                                                            cx.stop_propagation();
+                                                                        }))
+                                                                        .child("编辑"),
                                                                 )
                                                                 .child(
                                                                     div()
-                                                                        .px(px(5.0))
-                                                                        .py(px(1.0))
-                                                                        .rounded(px(4.0))
+                                                                        .id(SharedString::from(format!("sess-del-{sid}")))
+                                                                        .h(px(26.0))
+                                                                        .px(px(9.0))
+                                                                        .rounded_full()
+                                                                        .bg(p.surface_container_highest)
+                                                                        .hover(move |s| {
+                                                                            s.bg(p.error_container)
+                                                                                .text_color(p.on_error_container)
+                                                                        })
+                                                                        .active(move |s| {
+                                                                            s.bg(p.error).text_color(p.on_primary)
+                                                                        })
+                                                                        .flex()
+                                                                        .items_center()
                                                                         .text_size(px(11.0))
-                                                                        .text_color(p.text_muted)
-                                                                        .hover(|s| s.bg(p.danger_bg).text_color(p.danger))
-                                                                        .on_mouse_down(
-                                                                            MouseButton::Left,
-                                                                            cx.listener(move |this, _, _, cx| {
-                                                                                if let Ok(Some(removed)) = this.store.remove(&id_delete) {
-                                                                                    let _ = CredentialStore::remove(&removed.credential_key());
-                                                                                }
-                                                                                cx.notify();
-                                                                                cx.stop_propagation();
-                                                                            }),
-                                                                        )
-                                                                        .child("删"),
+                                                                        .text_color(p.on_surface_variant)
+                                                                        .cursor_pointer()
+                                                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                                            cx.stop_propagation();
+                                                                        })
+                                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                                            if let Ok(Some(removed)) =
+                                                                                this.store.remove(&id_delete)
+                                                                            {
+                                                                                let _ = CredentialStore::remove(
+                                                                                    &removed.credential_key(),
+                                                                                );
+                                                                            }
+                                                                            cx.notify();
+                                                                            cx.stop_propagation();
+                                                                        }))
+                                                                        .child("删除"),
                                                                 ),
                                                         ),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(px(11.0))
-                                                        .text_color(p.text_muted)
-                                                        .child(SharedString::from(spec.summary())),
                                                 )
                                         })),
                                 ),
@@ -885,10 +994,10 @@ impl Render for MainWindow {
                         // Drag resize handle
                         .child(
                             div()
-                                .w(px(4.0))
+                                .w(px(5.0))
                                 .h_full()
                                 .cursor_col_resize()
-                                .hover(|s| s.bg(p.accent))
+                                .hover(move |s| s.bg(p.primary))
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|this, _, _, _| {
@@ -903,70 +1012,146 @@ impl Render for MainWindow {
                             .flex_1()
                             .min_w(px(0.0))
                             .h_full()
+                            .p(px(8.0))
                             .flex()
+                            .gap(px(8.0))
                             .when_some(active_view.clone(), |el, primary| {
-                                el.child(div().flex_1().min_w(px(0.0)).h_full().child(primary))
-                                    .when_some(split_view.clone(), |el, secondary| {
-                                        el.child(div().w(px(2.0)).h_full().bg(p.border))
-                                            .child(div().flex_1().min_w(px(0.0)).h_full().child(secondary))
-                                    })
+                                el.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .h_full()
+                                        .rounded(px(14.0))
+                                        .overflow_hidden()
+                                        .border_1()
+                                        .border_color(p.outline_variant)
+                                        .child(primary),
+                                )
+                                .when_some(split_view.clone(), |el, secondary| {
+                                    el.child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .h_full()
+                                            .rounded(px(14.0))
+                                            .overflow_hidden()
+                                            .border_1()
+                                            .border_color(p.outline_variant)
+                                            .child(secondary),
+                                    )
+                                })
                             })
                             .when(active_view.is_none(), |el| {
                                 el.items_center().justify_center().child(
                                     div()
+                                        .w(px(540.0))
+                                        .p(px(32.0))
+                                        .rounded(px(28.0))
+                                        .bg(p.surface_container)
+                                        .border_1()
+                                        .border_color(p.outline_variant)
+                                        .shadow_md()
                                         .flex()
                                         .flex_col()
                                         .items_center()
-                                        .gap(px(14.0))
-                                        .p(px(32.0))
-                                        .rounded(px(14.0))
-                                        .bg(p.panel_bg)
-                                        .border_1()
-                                        .border_color(p.border)
+                                        .gap(px(18.0))
                                         .child(
                                             div()
-                                                .text_size(px(22.0))
-                                                .font_weight(gpui::FontWeight::BOLD)
-                                                .text_color(p.text_primary)
+                                                .px(px(12.0))
+                                                .py(px(4.0))
+                                                .rounded_full()
+                                                .bg(p.primary_container)
+                                                .text_size(px(11.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(p.on_primary_container)
+                                                .child(format!(
+                                                    "Material You · {} · v{}",
+                                                    self.config.color_seed.label(),
+                                                    env!("CARGO_PKG_VERSION")
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(26.0))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(p.on_surface)
                                                 .child("VoiletXterm"),
                                         )
                                         .child(
                                             div()
                                                 .text_size(px(13.0))
-                                                .text_color(p.text_secondary)
-                                                .child("Rust + GPUI 跨平台 SSH / Telnet / 串口终端工作台"),
+                                                .text_color(p.on_surface_variant)
+                                                .child("Rust + GPUI 全 GPU 加速跨平台 SSH / Telnet / 串口终端"),
                                         )
+                                        // Quick-start MD3 action row
                                         .child(
                                             div()
                                                 .pt(px(6.0))
                                                 .flex()
+                                                .items_center()
                                                 .gap(px(10.0))
                                                 .child(
-                                                    div()
-                                                        .px(px(16.0))
-                                                        .py(px(8.0))
-                                                        .rounded(px(7.0))
-                                                        .bg(p.accent)
-                                                        .hover(|s| s.bg(p.accent_hover))
-                                                        .text_size(px(13.0))
-                                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                        .text_color(p.accent_fg)
-                                                        .cursor_pointer()
-                                                        .on_mouse_down(
-                                                            MouseButton::Left,
-                                                            cx.listener(|this, _, window, cx| {
-                                                                this.open_session_dialog_with_window(None, window, cx);
-                                                            }),
-                                                        )
-                                                        .child("新建会话 (Ctrl+Shift+N)"),
+                                                    md3::filled_button("welcome-ssh", "＋ 新建 SSH", p)
+                                                        .on_click(cx.listener(|this, _, window, cx| {
+                                                            this.open_session_dialog(
+                                                                None,
+                                                                Some(SessionType::Ssh),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        })),
+                                                )
+                                                .child(
+                                                    md3::tonal_button("welcome-telnet", "Telnet 连接", p)
+                                                        .on_click(cx.listener(|this, _, window, cx| {
+                                                            this.open_session_dialog(
+                                                                None,
+                                                                Some(SessionType::Telnet),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        })),
+                                                )
+                                                .child(
+                                                    md3::outlined_button("welcome-serial", "串口终端", p)
+                                                        .on_click(cx.listener(|this, _, window, cx| {
+                                                            this.open_session_dialog(
+                                                                None,
+                                                                Some(SessionType::Serial),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        })),
                                                 ),
                                         )
+                                        // Shortcut chips
                                         .child(
                                             div()
-                                                .pt(px(6.0))
-                                                .text_size(px(11.5))
-                                                .text_color(p.text_muted)
-                                                .child("Ctrl+Shift+C/V 复制粘贴 · Ctrl+Shift+F 搜索 · Ctrl+Shift+D 分屏 · 断线按 r 重连"),
+                                                .pt(px(8.0))
+                                                .flex()
+                                                .flex_wrap()
+                                                .justify_center()
+                                                .gap(px(8.0))
+                                                .children(
+                                                    [
+                                                        "Ctrl+Shift+N 新建",
+                                                        "Ctrl+Shift+F 搜索",
+                                                        "Ctrl+Shift+D 分屏",
+                                                        "Ctrl+Shift+C/V 复制粘贴",
+                                                        "断线按 r 重连",
+                                                    ]
+                                                    .into_iter()
+                                                    .map(|tip| {
+                                                        div()
+                                                            .px(px(10.0))
+                                                            .py(px(4.0))
+                                                            .rounded_full()
+                                                            .bg(p.surface_container_high)
+                                                            .text_size(px(11.0))
+                                                            .text_color(p.on_surface_muted)
+                                                            .child(tip)
+                                                    }),
+                                                ),
                                         ),
                                 )
                             }),
