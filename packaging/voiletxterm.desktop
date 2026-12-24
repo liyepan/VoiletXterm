@@ -2,10 +2,10 @@
 Type=Application
 Name=VoiletXterm
 GenericName=Terminal
-Comment=SSH / Telnet / serial terminal with its own VT100/xterm engine
+Comment=Lightweight Rust + GPUI SSH / Telnet / serial terminal workspace
 Exec=voiletxterm %F
 Icon=voiletxterm
 Terminal=false
 Categories=System;TerminalEmulator;
-Keywords=terminal;ssh;telnet;serial;console;pty;network;
+Keywords=terminal;ssh;telnet;serial;console;pty;network;gpui;
 StartupWMClass=voiletxterm

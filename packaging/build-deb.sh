@@ -24,11 +24,12 @@ Priority: optional
 Architecture: $arch
 Maintainer: liyepan <liyepan@linuxacme.com>
 Installed-Size: $installed_size
-Depends: libc6, libstdc++6, libqt5core5a | libqt5core5t64, libqt5gui5 | libqt5gui5t64, libqt5widgets5 | libqt5widgets5t64, libqt5network5 | libqt5network5t64, libqt5serialport5 | libqt5serialport5t64
-Recommends: libqt5waylandclient5 | libqt5waylandclient5t64
-Description: VoiletXterm - SSH / Telnet / serial terminal
- A lightweight terminal workspace with its own VT100/xterm engine.
- SSH runs on a real pseudo terminal, Telnet and serial are built in.
+Depends: libc6, libgcc-s1, libdbus-1-3, libudev1, libvulkan1, libfontconfig1, libxkbcommon0
+Recommends: openssh-client, libwayland-client0, libxcb1, libxkbcommon-x11-0
+Description: VoiletXterm - SSH / Telnet / serial terminal (Rust + GPUI)
+ A lightweight GPU-accelerated terminal workspace built with Rust and GPUI.
+ Supports SSH over real PTY, built-in Telnet (IAC/NAWS), and serial ports,
+ with bundled JetBrains Mono NL font, multi-tab & split panes, and in-tab search.
 EOF
 
 mkdir -p "$out"

@@ -20,16 +20,17 @@ cat > "$top/SPECS/voiletxterm.spec" <<EOF
 Name:           voiletxterm
 Version:        $version
 Release:        1
-Summary:        VoiletXterm - SSH / Telnet / serial terminal
+Summary:        VoiletXterm - SSH / Telnet / serial terminal (Rust + GPUI)
 License:        MIT
 URL:            https://git.linuxacme.com/liyepan/VoiletXterm
 BuildArch:      $arch
 AutoReqProv:    yes
-Recommends:     qt5-qtwayland
+Recommends:     openssh-clients, vulkan-loader, libwayland-client, fontconfig, libxkbcommon
 
 %description
-A lightweight terminal workspace with its own VT100/xterm engine.
-SSH runs on a real pseudo terminal, Telnet and serial are built in.
+A lightweight GPU-accelerated terminal workspace built with Rust and GPUI.
+Supports SSH over real PTY, built-in Telnet (IAC/NAWS), and serial ports,
+with bundled JetBrains Mono NL font, multi-tab & split panes, and in-tab search.
 
 %install
 rm -rf %{buildroot}

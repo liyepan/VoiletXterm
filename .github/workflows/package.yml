@@ -2,13 +2,9 @@ name: 安装包
 
 # 同步到 GitHub 后，这里编译并打出：
 #   Linux   deb / rpm（x86_64、aarch64）
-#   Windows 安装包（NSIS）+ 便携 zip
-#   macOS   arm64 / x86_64 两个 dmg（未签名，不是公证版）
+#   Windows 安装包（NSIS）+ 便携 zip（x86_64）
 #
-# 只有 GitHub 跑 CI（Gitea 那边没开 Actions，只做源码仓库 + push mirror）。
-# 各 job 上的
-#   if: github.server_url == 'https://github.com'
-# 只是保险，防止将来在别处误跑。
+# 只有 GitHub 跑 CI（Gitea 那边只做源码仓库 + push mirror）。
 on:
   push:
     branches: [main, master]
@@ -21,33 +17,29 @@ permissions:
 
 concurrency:
   group: packages-${{ github.ref }}
-  # 不要把正在发 Release 的 run 掐掉，否则可能留下半截草稿
   cancel-in-progress: false
 
 env:
-  QT_VERSION: "5.15.2"
+  CARGO_TERM_COLOR: always
 
 jobs:
   linux:
     name: Linux ${{ matrix.arch }}
     if: ${{ github.server_url == 'https://github.com' }}
     runs-on: ${{ matrix.runs-on }}
-    continue-on-error: ${{ matrix.optional }}
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: x86_64
-            runs-on: ubuntu-22.04
+            runs-on: ubuntu-24.04
             deb_arch: amd64
             rpm_arch: x86_64
-            optional: false
           - arch: aarch64
             runs-on: ubuntu-24.04-arm
             deb_arch: arm64
             rpm_arch: aarch64
-            optional: true
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
@@ -56,34 +48,43 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential file \
-            qtbase5-dev qtbase5-dev-tools qt5-qmake libqt5serialport5-dev \
-            rpm dpkg-dev
+            build-essential pkg-config file rpm dpkg-dev \
+            libvulkan-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libx11-dev libfontconfig-dev libfreetype-dev libudev-dev libssl-dev \
+            libdbus-1-dev libasound2-dev
+
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 缓存 Cargo 构建
+        uses: Swatinem/rust-cache@v2
 
       - name: 读取版本号
         id: meta
         run: |
-          version=$(sed -n 's/^VERSION[[:space:]]*=[[:space:]]*//p' VoiletXterm.pro | head -n1 | tr -d '[:space:]')
+          version=$(sed -n 's/^version[[:space:]]*=[[:space:]]*"\([^"]*\)"/\1/p' Cargo.toml | head -n1)
           if [ -z "$version" ]; then
-            echo "VoiletXterm.pro 里没有 VERSION" >&2
+            echo "Cargo.toml 里没有 version" >&2
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - name: 编译并安装到 stage
+      - name: 运行单元测试
+        run: cargo test --locked || cargo test
+
+      - name: 编译 Release 并安装到 stage
         run: |
-          qmake_bin=$(command -v qmake-qt5 || command -v qmake || true)
-          if [ -z "$qmake_bin" ]; then
-            echo "找不到 qmake（确认装了 qtbase5-dev / qt5-qmake）" >&2
-            exit 1
-          fi
-          "$qmake_bin" -v
-          mkdir -p build
-          cd build
-          "$qmake_bin" ../VoiletXterm.pro CONFIG+=release
-          make -j"$(nproc)"
-          make install INSTALL_ROOT="$PWD/stage"
-          find stage -type f | sort
+          cargo build --release
+          mkdir -p build/stage/usr/bin \
+                   build/stage/usr/share/applications \
+                   build/stage/usr/share/icons/hicolor/256x256/apps \
+                   build/stage/usr/share/doc/voiletxterm
+          install -m 0755 target/release/voiletxterm build/stage/usr/bin/voiletxterm
+          install -m 0644 packaging/voiletxterm.desktop build/stage/usr/share/applications/voiletxterm.desktop
+          install -m 0644 packaging/voiletxterm.png build/stage/usr/share/icons/hicolor/256x256/apps/voiletxterm.png
+          install -m 0644 resources/fonts/OFL.txt build/stage/usr/share/doc/voiletxterm/OFL.txt
+          find build/stage -type f | sort
 
       - name: 打 .deb
         run: ./packaging/build-deb.sh build/stage "${{ steps.meta.outputs.version }}" "${{ matrix.deb_arch }}" dist
@@ -108,105 +109,55 @@ jobs:
     name: Windows x86_64
     if: ${{ github.server_url == 'https://github.com' }}
     runs-on: windows-2022
-    timeout-minutes: 40
+    timeout-minutes: 45
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
 
-      - name: 准备 MSVC 环境
-        uses: ilammy/msvc-dev-cmd@v1
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@stable
         with:
-          arch: x64
+          targets: x86_64-pc-windows-msvc
 
-      - name: 安装 Qt ${{ env.QT_VERSION }}
-        uses: jurplel/install-qt-action@v4
-        with:
-          version: ${{ env.QT_VERSION }}
-          arch: win64_msvc2019_64
-          cache: true
+      - name: 缓存 Cargo 构建
+        uses: Swatinem/rust-cache@v2
 
-      - name: 编译并收集 Qt 依赖
+      - name: 读取版本号
+        id: meta
         shell: bash
         run: |
-          set -euo pipefail
-          version=$(sed -n 's/^VERSION[[:space:]]*=[[:space:]]*//p' VoiletXterm.pro | head -n1 | tr -d '[:space:]')
+          version=$(sed -n 's/^version[[:space:]]*=[[:space:]]*"\([^"]*\)"/\1/p' Cargo.toml | head -n1)
           if [ -z "$version" ]; then
-            echo "VoiletXterm.pro 里没有 VERSION" >&2
+            echo "Cargo.toml 里没有 version" >&2
             exit 1
           fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "APP_VERSION=$version" >> "$GITHUB_ENV"
 
-          mkdir -p build
-          cd build
-          # Git Bash 的 /usr/bin 里也有个 link.exe（coreutils 的硬链接工具），
-          # 必须把 MSVC 的 bin 放到 PATH 最前面，nmake 才会用真正的 link.exe
-          cl_path=$(command -v cl.exe || command -v cl || true)
-          if [ -z "$cl_path" ]; then
-            echo "PATH 里找不到 cl.exe" >&2
-            exit 1
-          fi
-          msvc_bin=$(dirname "$cl_path")
-          export PATH="$msvc_bin:$PATH"
-          echo "cl: $(command -v cl)"
-          echo "link: $(command -v link)"
+      - name: 运行单元测试
+        run: cargo test
 
-          qmake ../VoiletXterm.pro CONFIG+=release
-          nmake release || nmake
-          if [ -f release/voiletxterm.exe ]; then
-            exe=release/voiletxterm.exe
-          else
-            exe=$(find . -name voiletxterm.exe | head -n1)
-          fi
-          if [ -z "$exe" ]; then
-            echo "没找到 voiletxterm.exe" >&2
-            exit 1
-          fi
-          mkdir -p ../deploy
-          cp "$exe" ../deploy/voiletxterm.exe
-          cd ..
+      - name: 编译 Release
+        run: cargo build --release --target x86_64-pc-windows-msvc
 
-          windeployqt --release --no-translations --compiler-runtime deploy/voiletxterm.exe
-          find deploy -maxdepth 1 -type f | sort
-
-      - name: 打 NSIS 安装包
+      - name: 打包便携 zip 与 NSIS 安装包
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p dist
+          mkdir -p build/deploy dist
+          cp target/x86_64-pc-windows-msvc/release/voiletxterm.exe build/deploy/voiletxterm.exe
+          cp resources/fonts/OFL.txt build/deploy/OFL.txt
 
-          makensis='/c/Program Files (x86)/NSIS/makensis.exe'
-          if [ ! -x "$makensis" ]; then
-            makensis=$(find '/c/Program Files (x86)' '/c/Program Files' -maxdepth 3 -iname 'makensis.exe' 2>/dev/null | head -n1)
-          fi
-          if [ -z "$makensis" ]; then
-            choco install nsis -y --no-progress
-            makensis=$(find '/c/Program Files (x86)' '/c/Program Files' -maxdepth 3 -iname 'makensis.exe' 2>/dev/null | head -n1)
-          fi
-          if [ -z "$makensis" ]; then
-            echo "找不到 makensis（NSIS）" >&2
-            exit 1
-          fi
+          (cd build/deploy && 7z a -tzip "../../dist/voiletxterm-${APP_VERSION}-windows-x86_64-portable.zip" .)
 
-          output=$(cygpath -w "$PWD/dist/voiletxterm-$APP_VERSION-win64-setup.exe")
-          deploy=$(cygpath -w "$PWD/deploy")
-          icon=$(cygpath -w "$PWD/packaging/voiletxterm.ico")
-          script=$(cygpath -w "$PWD/packaging/windows/installer.nsi")
-
-          # Git Bash（MSYS）会把 /D... 当成 Unix 路径，这里关掉参数转换
-          MSYS2_ARG_CONV_EXCL='*' "$makensis" \
-            "/DAPP_VERSION=$APP_VERSION" \
-            "/DDEPLOY_DIR=$deploy" \
-            "/DICON_FILE=$icon" \
-            "/DOUTPUT_FILE=$output" \
-            "$script"
+          makensis \
+            -DAPP_VERSION="${APP_VERSION}" \
+            -DDEPLOY_DIR="$(cygpath -w "$PWD/build/deploy")" \
+            -DICON_FILE="$(cygpath -w "$PWD/packaging/voiletxterm.ico")" \
+            -DOUT_FILE="$(cygpath -w "$PWD/dist/voiletxterm-${APP_VERSION}-windows-x86_64-setup.exe")" \
+            packaging/windows/installer.nsi
 
           ls -lh dist
-
-      - name: 便携版 zip
-        shell: pwsh
-        run: |
-          Compress-Archive -Path deploy/* -DestinationPath "dist/voiletxterm-$env:APP_VERSION-win64-portable.zip"
-          Get-ChildItem dist | Select-Object Name, Length
 
       - name: 上传产物
         uses: actions/upload-artifact@v4
@@ -215,153 +166,13 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  macos-arm64:
-    name: macOS arm64 (Apple Silicon)
-    if: ${{ github.server_url == 'https://github.com' }}
-    runs-on: macos-15
-    timeout-minutes: 50
-    env:
-      HOMEBREW_NO_AUTO_UPDATE: "1"
-    steps:
-      - name: 检出代码
-        uses: actions/checkout@v4
-
-      - name: 安装 Qt 5（Homebrew，原生 arm64）
-        run: |
-          set -euo pipefail
-          brew install qt@5
-          qt_prefix=$(brew --prefix qt@5)
-          echo "QT_PREFIX=$qt_prefix" >> "$GITHUB_ENV"
-          "$qt_prefix/bin/qmake" -v
-
-      - name: 编译并打包 Qt 框架
-        run: |
-          set -euo pipefail
-          version=$(sed -n 's/^VERSION[[:space:]]*=[[:space:]]*//p' VoiletXterm.pro | head -n1 | tr -d '[:space:]')
-          if [ -z "$version" ]; then
-            echo "VoiletXterm.pro 里没有 VERSION" >&2
-            exit 1
-          fi
-          echo "APP_VERSION=$version" >> "$GITHUB_ENV"
-
-          mkdir -p build
-          cd build
-          "$QT_PREFIX/bin/qmake" ../VoiletXterm.pro CONFIG+=release
-          make -j"$(sysctl -n hw.ncpu)"
-
-          file VoiletXterm.app/Contents/MacOS/VoiletXterm | tee /tmp/arch.txt
-          grep -q arm64 /tmp/arch.txt
-
-          "$QT_PREFIX/bin/macdeployqt" VoiletXterm.app -always-overwrite
-
-          # 只留平台插件和样式插件；虚拟键盘 / 打印 / 图片格式这些用不到，
-          # 留着只会把 Homebrew 的 dylib 拖进来
-          rm -rf VoiletXterm.app/Contents/PlugIns/virtualkeyboard \
-                 VoiletXterm.app/Contents/PlugIns/platforminputcontexts \
-                 VoiletXterm.app/Contents/PlugIns/printsupport \
-                 VoiletXterm.app/Contents/PlugIns/iconengines \
-                 VoiletXterm.app/Contents/PlugIns/imageformats \
-                 VoiletXterm.app/Contents/PlugIns/networkinformation \
-                 VoiletXterm.app/Contents/PlugIns/tls \
-                 VoiletXterm.app/Contents/PlugIns/bearer
-
-          otool -L VoiletXterm.app/Contents/MacOS/VoiletXterm | head -30
-
-      - name: 收 Homebrew 依赖 + ad-hoc 签名
-        run: |
-          set -euo pipefail
-          ./packaging/macos/bundle-libs.sh build/VoiletXterm.app
-          xattr -cr build/VoiletXterm.app
-          codesign --force --deep --sign - build/VoiletXterm.app
-          codesign --verify --deep --strict build/VoiletXterm.app
-
-      - name: 打 dmg
-        run: ./packaging/macos/build-dmg.sh build/VoiletXterm.app "$APP_VERSION" arm64 dist
-
-      - name: 上传产物
-        uses: actions/upload-artifact@v4
-        with:
-          name: voiletxterm-macos-arm64
-          path: dist/*
-          if-no-files-found: error
-
-  macos-x86_64:
-    name: macOS x86_64 (Intel)
-    if: ${{ github.server_url == 'https://github.com' }}
-    runs-on: macos-15-intel
-    timeout-minutes: 40
-    steps:
-      - name: 检出代码
-        uses: actions/checkout@v4
-
-      - name: 安装 Qt ${{ env.QT_VERSION }}
-        uses: jurplel/install-qt-action@v4
-        with:
-          version: ${{ env.QT_VERSION }}
-          arch: clang_64
-          cache: true
-
-      - name: 编译并打包 Qt 框架
-        run: |
-          set -euo pipefail
-          version=$(sed -n 's/^VERSION[[:space:]]*=[[:space:]]*//p' VoiletXterm.pro | head -n1 | tr -d '[:space:]')
-          if [ -z "$version" ]; then
-            echo "VoiletXterm.pro 里没有 VERSION" >&2
-            exit 1
-          fi
-          echo "APP_VERSION=$version" >> "$GITHUB_ENV"
-
-          mkdir -p build
-          cd build
-          qmake ../VoiletXterm.pro CONFIG+=release
-          make -j"$(sysctl -n hw.ncpu)"
-
-          file VoiletXterm.app/Contents/MacOS/VoiletXterm | tee /tmp/arch.txt
-          grep -q x86_64 /tmp/arch.txt
-
-          macdeployqt VoiletXterm.app -always-overwrite
-
-          rm -rf VoiletXterm.app/Contents/PlugIns/virtualkeyboard \
-                 VoiletXterm.app/Contents/PlugIns/platforminputcontexts \
-                 VoiletXterm.app/Contents/PlugIns/printsupport \
-                 VoiletXterm.app/Contents/PlugIns/iconengines \
-                 VoiletXterm.app/Contents/PlugIns/imageformats \
-                 VoiletXterm.app/Contents/PlugIns/networkinformation \
-                 VoiletXterm.app/Contents/PlugIns/tls \
-                 VoiletXterm.app/Contents/PlugIns/bearer
-
-      - name: 收依赖 + ad-hoc 签名
-        run: |
-          set -euo pipefail
-          ./packaging/macos/bundle-libs.sh build/VoiletXterm.app
-          xattr -cr build/VoiletXterm.app
-          codesign --force --deep --sign - build/VoiletXterm.app
-          codesign --verify --deep --strict build/VoiletXterm.app
-
-      - name: 打 dmg
-        run: ./packaging/macos/build-dmg.sh build/VoiletXterm.app "$APP_VERSION" x86_64 dist
-
-      - name: 上传产物
-        uses: actions/upload-artifact@v4
-        with:
-          name: voiletxterm-macos-x86_64
-          path: dist/*
-          if-no-files-found: error
-
   release:
-    name: 发布到 Release
-    needs: [linux, windows, macos-arm64, macos-x86_64]
-    # 推 main / 打 tag / 手动运行都自动发 Release（PR 不发）；
-    # 非 github.com（比如 Gitea）直接跳过。always() 保证某个平台失败时其它产物还能发。
+    name: 发布 Release
     if: >-
-      always() && !cancelled() &&
       github.server_url == 'https://github.com' &&
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    concurrency:
-      group: release-${{ github.repository }}
-      cancel-in-progress: false
+      (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
+    needs: [linux, windows]
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
@@ -369,29 +180,8 @@ jobs:
       - name: 读取版本号
         id: meta
         run: |
-          version=$(sed -n 's/^VERSION[[:space:]]*=[[:space:]]*//p' VoiletXterm.pro | head -n1 | tr -d '[:space:]')
+          version=$(sed -n 's/^version[[:space:]]*=[[:space:]]*"\([^"]*\)"/\1/p' Cargo.toml | head -n1)
           echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      # Gitea 的 push mirror 是 --mirror 强推，会删掉 GitHub 上多出来的 tag，
-      # tag 没了 Release 也会跟着消失。配了 GITEA_TOKEN 就把 tag 补回 Gitea。
-      - name: 把 tag 同步回 Gitea（可选）
-        env:
-          GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
-          TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', steps.meta.outputs.version) }}
-        run: |
-          if [ -z "$GITEA_TOKEN" ]; then
-            echo "没有配置 GITEA_TOKEN，跳过；tag 需要手动推到 Gitea"
-            exit 0
-          fi
-          url="https://oauth2:$GITEA_TOKEN@git.linuxacme.com/liyepan/VoiletXterm.git"
-          if git ls-remote --exit-code --tags "$url" "refs/tags/$TAG" >/dev/null 2>&1; then
-            echo "Gitea 已有 $TAG，不用推"
-            exit 0
-          fi
-          git tag "$TAG" "$GITHUB_SHA" 2>/dev/null || true
-          if ! git push "$url" "refs/tags/$TAG"; then
-            echo "::warning::推 tag $TAG 到 Gitea 失败，下次镜像同步可能把这个 Release 删掉"
-          fi
 
       - name: 下载所有产物
         uses: actions/download-artifact@v4
@@ -418,7 +208,6 @@ jobs:
       - name: 挂到 Release
         uses: softprops/action-gh-release@v2
         with:
-          # 打 tag 时用那个 tag；手动发布时用 v<版本>（不存在就按当前提交新建）
           tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', steps.meta.outputs.version) }}
           target_commitish: ${{ github.sha }}
           name: VoiletXterm ${{ steps.meta.outputs.version }}
@@ -428,4 +217,3 @@ jobs:
           make_latest: "true"
           generate_release_notes: true
           fail_on_unmatched_files: true
-
