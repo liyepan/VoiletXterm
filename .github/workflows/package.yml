@@ -154,7 +154,7 @@ jobs:
             -DAPP_VERSION="${APP_VERSION}" \
             -DDEPLOY_DIR="$(cygpath -w "$PWD/build/deploy")" \
             -DICON_FILE="$(cygpath -w "$PWD/packaging/voiletxterm.ico")" \
-            -DOUT_FILE="$(cygpath -w "$PWD/dist/voiletxterm-${APP_VERSION}-windows-x86_64-setup.exe")" \
+            -DOUTPUT_FILE="$(cygpath -w "$PWD/dist/voiletxterm-${APP_VERSION}-windows-x86_64-setup.exe")" \
             packaging/windows/installer.nsi
 
           ls -lh dist
