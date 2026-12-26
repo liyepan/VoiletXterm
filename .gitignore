@@ -1,6 +1,8 @@
-/target
-/dist
-/build
-**/*.rs.bk
-*.pdb
-.DS_Store
+.gradle/
+build/
+dist/
+out/
+.idea/
+*.iml
+*.hprof
+*.log

@@ -2,10 +2,10 @@
 Type=Application
 Name=VoiletXterm
 GenericName=Terminal
-Comment=Lightweight Rust + GPUI SSH / Telnet / serial terminal workspace
+Comment=Compose Multiplatform Material 3 SSH / Telnet / Serial Terminal Workspace
 Exec=voiletxterm %F
 Icon=voiletxterm
 Terminal=false
 Categories=System;TerminalEmulator;
-Keywords=terminal;ssh;telnet;serial;console;pty;network;gpui;
-StartupWMClass=voiletxterm
+Keywords=terminal;ssh;telnet;serial;console;pty;network;compose;material3;
+StartupWMClass=com-linuxacme-voiletxterm-MainKt

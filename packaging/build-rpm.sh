@@ -20,17 +20,20 @@ cat > "$top/SPECS/voiletxterm.spec" <<EOF
 Name:           voiletxterm
 Version:        $version
 Release:        1
-Summary:        VoiletXterm - SSH / Telnet / serial terminal (Rust + GPUI)
+Summary:        VoiletXterm - Compose Multiplatform Material 3 SSH / Telnet / Serial Terminal
 License:        MIT
 URL:            https://git.linuxacme.com/liyepan/VoiletXterm
 BuildArch:      $arch
-AutoReqProv:    yes
-Recommends:     openssh-clients, vulkan-loader, libwayland-client, fontconfig, libxkbcommon
+AutoReqProv:    no
+Requires:       glibc, libX11, libXext, libXrender, libXtst, libXi, fontconfig, freetype, zlib
+Recommends:     openssh-clients, mesa-libGL, libsecret
 
 %description
-A lightweight GPU-accelerated terminal workspace built with Rust and GPUI.
-Supports SSH over real PTY, built-in Telnet (IAC/NAWS), and serial ports,
-with bundled JetBrains Mono NL font, multi-tab & split panes, and in-tab search.
+A modern cross-platform terminal workspace built with Kotlin, JetBrains Compose
+Multiplatform, and official Google Material Design 3 (Material You).
+Supports SSH over real PTY (pty4j), built-in Telnet (IAC/NAWS), and serial ports
+(jSerialComm), with bundled JetBrains Mono NL font, stripped Temurin JRE,
+multi-tab & split panes, and in-tab search.
 
 %install
 rm -rf %{buildroot}
@@ -39,6 +42,7 @@ cp -a "$stage"/usr %{buildroot}/usr
 
 %files
 /usr/bin/voiletxterm
+/usr/lib/voiletxterm
 /usr/share/applications/voiletxterm.desktop
 /usr/share/icons/hicolor/256x256/apps/voiletxterm.png
 /usr/share/doc/voiletxterm/OFL.txt
@@ -46,6 +50,6 @@ cp -a "$stage"/usr %{buildroot}/usr
 %changelog
 EOF
 
-rpmbuild -bb --define "_topdir $top" "$top/SPECS/voiletxterm.spec"
+rpmbuild -bb --define "_topdir $top" --define "_build_id_links none" "$top/SPECS/voiletxterm.spec"
 
 find "$top/RPMS" -name '*.rpm' -exec cp -v {} "$out/" \;

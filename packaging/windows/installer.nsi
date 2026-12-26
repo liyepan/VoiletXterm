@@ -1,4 +1,4 @@
-﻿; VoiletXterm NSIS installer
+; VoiletXterm NSIS installer
 ; Called with: /DAPP_VERSION=... /DDEPLOY_DIR=... /DICON_FILE=... /DOUTPUT_FILE=...
 Unicode true
 !include "MUI2.nsh"
@@ -25,7 +25,7 @@ BrandingText "VoiletXterm ${APP_VERSION}"
 !define MUI_ICON "${ICON_FILE}"
 !define MUI_UNICON "${ICON_FILE}"
 !endif
-!define MUI_FINISHPAGE_RUN "$INSTDIR\voiletxterm.exe"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\VoiletXterm.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "启动 VoiletXterm"
 
 !insertmacro MUI_PAGE_WELCOME
@@ -47,14 +47,14 @@ Section "VoiletXterm" SecMain
     File /r "${DEPLOY_DIR}\*.*"
 
     WriteUninstaller "$INSTDIR\uninstall.exe"
-    CreateShortcut "$SMPROGRAMS\VoiletXterm.lnk" "$INSTDIR\voiletxterm.exe"
-    CreateShortcut "$DESKTOP\VoiletXterm.lnk" "$INSTDIR\voiletxterm.exe"
+    CreateShortcut "$SMPROGRAMS\VoiletXterm.lnk" "$INSTDIR\VoiletXterm.exe"
+    CreateShortcut "$DESKTOP\VoiletXterm.lnk" "$INSTDIR\VoiletXterm.exe"
 
     WriteRegStr HKLM "Software\VoiletXterm" "InstallDir" "$INSTDIR"
     WriteRegStr HKLM "${UNINST_KEY}" "DisplayName" "VoiletXterm"
     WriteRegStr HKLM "${UNINST_KEY}" "DisplayVersion" "${APP_VERSION}"
     WriteRegStr HKLM "${UNINST_KEY}" "Publisher" "liyepan"
-    WriteRegStr HKLM "${UNINST_KEY}" "DisplayIcon" "$INSTDIR\voiletxterm.exe"
+    WriteRegStr HKLM "${UNINST_KEY}" "DisplayIcon" "$INSTDIR\VoiletXterm.exe"
     WriteRegStr HKLM "${UNINST_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
     WriteRegDWORD HKLM "${UNINST_KEY}" "NoModify" 1
     WriteRegDWORD HKLM "${UNINST_KEY}" "NoRepair" 1

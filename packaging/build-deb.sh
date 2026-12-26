@@ -24,12 +24,14 @@ Priority: optional
 Architecture: $arch
 Maintainer: liyepan <liyepan@linuxacme.com>
 Installed-Size: $installed_size
-Depends: libc6, libgcc-s1, libdbus-1-3, libudev1, libvulkan1, libfontconfig1, libxkbcommon0
-Recommends: openssh-client, libwayland-client0, libxcb1, libxkbcommon-x11-0
-Description: VoiletXterm - SSH / Telnet / serial terminal (Rust + GPUI)
- A lightweight GPU-accelerated terminal workspace built with Rust and GPUI.
- Supports SSH over real PTY, built-in Telnet (IAC/NAWS), and serial ports,
- with bundled JetBrains Mono NL font, multi-tab & split panes, and in-tab search.
+Depends: libc6, libx11-6, libxext6, libxrender1, libxtst6, libxi6, libfontconfig1, libfreetype6, zlib1g
+Recommends: openssh-client, libgl1, libsecret-tools
+Description: VoiletXterm - Compose Multiplatform Material 3 SSH / Telnet / Serial Terminal
+ A modern cross-platform terminal workspace built with Kotlin, JetBrains Compose
+ Multiplatform, and official Google Material Design 3 (Material You).
+ Supports SSH over real PTY (pty4j), built-in Telnet (IAC/NAWS), and serial ports
+ (jSerialComm), with bundled JetBrains Mono NL font, stripped Temurin JRE,
+ multi-tab & split panes, and in-tab search.
 EOF
 
 mkdir -p "$out"

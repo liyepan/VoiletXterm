@@ -1,7 +1,7 @@
 name: 安装包
 
 # 同步到 GitHub 后，这里编译并打出：
-#   Linux   deb / rpm（x86_64、aarch64）
+#   Linux   deb / rpm（x86_64、aarch64，自带裁剪 Temurin JRE，零 GLIBC_2.39 依赖）
 #   Windows 安装包（NSIS）+ 便携 zip（x86_64）
 #
 # 只有 GitHub 跑 CI（Gitea 那边只做源码仓库 + push mirror）。
@@ -19,21 +19,18 @@ concurrency:
   group: packages-${{ github.ref }}
   cancel-in-progress: false
 
-env:
-  CARGO_TERM_COLOR: always
-
 jobs:
   linux:
     name: Linux ${{ matrix.arch }}
     if: ${{ github.server_url == 'https://github.com' }}
     runs-on: ${{ matrix.runs-on }}
-    timeout-minutes: 40
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: x86_64
-            runs-on: ubuntu-24.04
+            runs-on: ubuntu-22.04
             deb_arch: amd64
             rpm_arch: x86_64
           - arch: aarch64
@@ -44,47 +41,37 @@ jobs:
       - name: 检出代码
         uses: actions/checkout@v4
 
-      - name: 安装构建依赖
+      - name: 安装打包依赖
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config file rpm dpkg-dev \
-            libvulkan-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
-            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-            libx11-dev libfontconfig-dev libfreetype-dev libudev-dev libssl-dev \
-            libdbus-1-dev libasound2-dev
+          sudo apt-get install -y --no-install-recommends binutils file rpm dpkg-dev
 
-      - name: 安装 Rust 工具链
-        uses: dtolnay/rust-toolchain@stable
+      - name: 安装 Eclipse Temurin JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
 
-      - name: 缓存 Cargo 构建
-        uses: Swatinem/rust-cache@v2
+      - name: 缓存 Gradle
+        uses: gradle/actions/setup-gradle@v4
 
       - name: 读取版本号
         id: meta
         run: |
-          version=$(sed -n 's/^version[[:space:]]*=[[:space:]]*"\([^"]*\)"/\1/p' Cargo.toml | head -n1)
+          version=$(sed -n 's/^app\.version=//p' gradle.properties | head -n1 | tr -d '\r')
           if [ -z "$version" ]; then
-            echo "Cargo.toml 里没有 version" >&2
+            echo "gradle.properties 里没有 app.version" >&2
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: 运行单元测试
-        run: cargo test --locked || cargo test
-
-      - name: 编译 Release 并安装到 stage
         run: |
-          cargo build --release
-          mkdir -p build/stage/usr/bin \
-                   build/stage/usr/share/applications \
-                   build/stage/usr/share/icons/hicolor/256x256/apps \
-                   build/stage/usr/share/doc/voiletxterm
-          install -m 0755 target/release/voiletxterm build/stage/usr/bin/voiletxterm
-          install -m 0644 packaging/voiletxterm.desktop build/stage/usr/share/applications/voiletxterm.desktop
-          install -m 0644 packaging/voiletxterm.png build/stage/usr/share/icons/hicolor/256x256/apps/voiletxterm.png
-          install -m 0644 resources/fonts/OFL.txt build/stage/usr/share/doc/voiletxterm/OFL.txt
-          find build/stage -type f | sort
+          chmod +x gradlew packaging/stage-linux.sh packaging/build-deb.sh packaging/build-rpm.sh
+          ./gradlew test --no-daemon
+
+      - name: 组装 Linux 自包含运行镜像并校验 glibc 兼容性
+        run: ./packaging/stage-linux.sh build/stage
 
       - name: 打 .deb
         run: ./packaging/build-deb.sh build/stage "${{ steps.meta.outputs.version }}" "${{ matrix.deb_arch }}" dist
@@ -109,44 +96,46 @@ jobs:
     name: Windows x86_64
     if: ${{ github.server_url == 'https://github.com' }}
     runs-on: windows-2022
-    timeout-minutes: 45
+    timeout-minutes: 40
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
 
-      - name: 安装 Rust 工具链
-        uses: dtolnay/rust-toolchain@stable
+      - name: 安装 Eclipse Temurin JDK 17
+        uses: actions/setup-java@v4
         with:
-          targets: x86_64-pc-windows-msvc
+          distribution: temurin
+          java-version: "17"
 
-      - name: 缓存 Cargo 构建
-        uses: Swatinem/rust-cache@v2
+      - name: 缓存 Gradle
+        uses: gradle/actions/setup-gradle@v4
 
       - name: 读取版本号
         id: meta
         shell: bash
         run: |
-          version=$(sed -n 's/^version[[:space:]]*=[[:space:]]*"\([^"]*\)"/\1/p' Cargo.toml | head -n1)
+          version=$(sed -n 's/^app\.version=//p' gradle.properties | head -n1 | tr -d '\r')
           if [ -z "$version" ]; then
-            echo "Cargo.toml 里没有 version" >&2
+            echo "gradle.properties 里没有 app.version" >&2
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "APP_VERSION=$version" >> "$GITHUB_ENV"
 
       - name: 运行单元测试
-        run: cargo test
+        run: .\gradlew.bat test --no-daemon
 
-      - name: 编译 Release
-        run: cargo build --release --target x86_64-pc-windows-msvc
+      - name: 构建 Windows 自包含应用镜像
+        run: .\gradlew.bat createDistributable --no-daemon
 
       - name: 打包便携 zip 与 NSIS 安装包
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p build/deploy dist
-          cp target/x86_64-pc-windows-msvc/release/voiletxterm.exe build/deploy/voiletxterm.exe
+          cp -a build/compose/binaries/main/app/VoiletXterm/. build/deploy/
           cp resources/fonts/OFL.txt build/deploy/OFL.txt
+          ls -la build/deploy
 
           (cd build/deploy && 7z a -tzip "../../dist/voiletxterm-${APP_VERSION}-windows-x86_64-portable.zip" .)
 
@@ -180,7 +169,7 @@ jobs:
       - name: 读取版本号
         id: meta
         run: |
-          version=$(sed -n 's/^version[[:space:]]*=[[:space:]]*"\([^"]*\)"/\1/p' Cargo.toml | head -n1)
+          version=$(sed -n 's/^app\.version=//p' gradle.properties | head -n1 | tr -d '\r')
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: 下载所有产物
