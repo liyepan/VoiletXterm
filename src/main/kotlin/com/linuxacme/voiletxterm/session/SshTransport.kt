@@ -17,7 +17,9 @@ class SshTransport(
     private val credentialStore: CredentialStore
 ) : SessionTransport {
 
-    private var process: PtyProcess? = null
+    @Volatile private var process: PtyProcess? = null
+    @Volatile private var desiredCols: Int = 80
+    @Volatile private var desiredRows: Int = 24
     private var readerThread: Thread? = null
     private val closed = AtomicBoolean(false)
     private var askpassScript: Path? = null
@@ -30,6 +32,8 @@ class SshTransport(
         onConnected: () -> Unit,
         onDisconnected: (String) -> Unit
     ) {
+        desiredCols = cols.coerceAtLeast(10)
+        desiredRows = rows.coerceAtLeast(4)
         val thread = Thread({
             try {
                 val cmd = buildSshCommand()
@@ -51,15 +55,27 @@ class SshTransport(
                     env.putIfAbsent("DISPLAY", ":0")
                 }
 
+                val initCols = desiredCols
+                val initRows = desiredRows
                 val builder = PtyProcessBuilder(cmd.toTypedArray())
                     .setEnvironment(env)
-                    .setInitialColumns(cols)
-                    .setInitialRows(rows)
+                    .setInitialColumns(initCols)
+                    .setInitialRows(initRows)
                     .setRedirectErrorStream(true)
                     .setDirectory(System.getProperty("user.home"))
 
                 val proc = builder.start()
                 process = proc
+
+                val latestC = desiredCols
+                val latestR = desiredRows
+                if (latestC != initCols || latestR != initRows) {
+                    try {
+                        proc.winSize = WinSize(latestC, latestR)
+                    } catch (_: Exception) {
+                    }
+                }
+
                 onConnected()
 
                 val input = proc.inputStream
@@ -195,8 +211,10 @@ class SshTransport(
     }
 
     override fun resize(cols: Int, rows: Int) {
+        desiredCols = cols.coerceAtLeast(10)
+        desiredRows = rows.coerceAtLeast(4)
         try {
-            process?.winSize = WinSize(cols, rows)
+            process?.winSize = WinSize(desiredCols, desiredRows)
         } catch (_: Exception) {
         }
     }

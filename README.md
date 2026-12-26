@@ -5,7 +5,7 @@
 ## 核心特性
 
 - **正统 Material Design 3（Material You）**：使用官方 `org.jetbrains.compose.material3`，支持 4 套 Material You 种子色（紫罗兰 / 深海蓝 / 翡翠青 / 玫瑰金）与 4 种主题模式（跟随系统 / 按时间自动 / 浅色 / 深色），完整的水波纹、焦点、键盘导航与中文输入法支持。
-- **纯 Compose Canvas 终端画布**：自研流式 VT100/xterm 终端内核，支持 256 色与 24-bit 真彩色、备用屏（`vim`/`htop`/`less`）、5000+ 行回滚、CJK 宽字符与中文 IME、鼠标拖动/双击选词/三击选行、中键粘贴与自动复制。无 SwingPanel 层叠遮挡问题。
+- **纯 Compose Canvas 终端画布**：采用 JetBrains 官方 **JediTerm（`jediterm-core`，IntelliJ IDEA / CLion 同款引擎）** 终端内核，完整兼容 `xterm-256color` 与 `ncurses` 全屏应用（`nano`/`vim`/`htop`/`less`/`tmux`/`mc`）、256 色与真彩色、备用屏、5000+ 行回滚、CJK 宽字符与中文 IME、xterm 鼠标报告（按住 `Shift` 临时划词）、中键粘贴与自动复制。无 SwingPanel 层叠遮挡问题。
 - **三种连接方式**：
   - **SSH**：通过 JetBrains `pty4j` 在真实 PTY / ConPTY 上调用系统 `ssh`，完整兼容 `~/.ssh/config`、私钥、`ProxyJump`、2FA，并支持通过系统钥匙串（Linux `secret-tool` / Windows DPAPI + 0600 AES-256-GCM 本地兜底）配合 `SSH_ASKPASS` 保存密码。
   - **Telnet**：内置 RFC 854 IAC 协商（`ECHO` / `SGA` / `TTYPE` / `NAWS` 窗口尺寸同步）。
@@ -32,6 +32,6 @@ voiletxterm --version                       # 查看版本
 ./gradlew test                              # 运行全部单元测试
 ./gradlew run                               # 启动桌面应用
 ./packaging/stage-linux.sh build/stage      # 组装 Linux 自包含运行目录并校验 glibc
-./packaging/build-deb.sh build/stage 2.0.0 amd64 dist
-./packaging/build-rpm.sh build/stage 2.0.0 x86_64 dist
+./packaging/build-deb.sh build/stage 2.1.0 amd64 dist
+./packaging/build-rpm.sh build/stage 2.1.0 x86_64 dist
 ```

@@ -25,6 +25,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
 
     implementation("org.jetbrains.pty4j:pty4j:0.13.4")
+    implementation("org.jetbrains.jediterm:jediterm-core:3.57")
     implementation("com.fazecast:jSerialComm:2.11.0")
     implementation("org.slf4j:slf4j-nop:2.0.16")
 
@@ -45,6 +46,7 @@ tasks.test {
 // Generate VersionInfo.kt or resource properties with app version
 val generateVersionResource by tasks.registering {
     val outDir = layout.buildDirectory.dir("generated-resources")
+    inputs.property("version", appVersion)
     outputs.dir(outDir)
     doLast {
         val dir = outDir.get().asFile

@@ -29,10 +29,10 @@ data class TerminalSnapshot(
 class TerminalController(
     val profile: SessionProfile,
     private val credentialStore: CredentialStore,
-    scrollbackLines: Int = 5000
+    scrollbackLines: Int = 5000,
+    private val transportFactory: ((SessionProfile) -> SessionTransport)? = null
 ) {
-    private val lock = Any()
-    val buffer = TerminalBuffer(80, 24, maxScrollback = scrollbackLines)
+    private val stateLock = Any()
     private var transport: SessionTransport? = null
 
     private var _version = 0L
@@ -46,26 +46,42 @@ class TerminalController(
     private var _statusMessage: String = "正在连接..."
     private var _title: String = profile.effectiveTitle()
 
-    private val _snapshot = MutableStateFlow(buildSnapshot())
-    val snapshot: StateFlow<TerminalSnapshot> = _snapshot.asStateFlow()
-
-    private val parser = VtParser(
-        buffer = buffer,
-        onReply = { bytes -> sendBytes(bytes) },
+    val engine: JediTerminalEngine = JediTerminalEngine(
+        initialCols = 80,
+        initialRows = 24,
+        maxScrollback = scrollbackLines,
+        onReply = { bytes -> sendRawToTransport(bytes) },
         onTitleChanged = { newTitle ->
             if (newTitle.isNotBlank()) {
-                _title = newTitle
+                synchronized(stateLock) {
+                    _title = newTitle
+                    publishLocked()
+                }
+            }
+        },
+        onBufferChanged = {
+            synchronized(stateLock) {
+                val maxSb = engine.historyCount
+                if (_scrollOffset > maxSb) _scrollOffset = maxSb
+                if (_searchQuery.isNotEmpty()) {
+                    recomputeSearchLocked(keepActive = true)
+                }
+                publishLocked()
             }
         }
     )
 
-    private fun buildSnapshot(): TerminalSnapshot = TerminalSnapshot(
+    private val _snapshot = MutableStateFlow(buildSnapshotLocked())
+    init { synchronized(stateLock) { publishLocked() } }
+    val snapshot: StateFlow<TerminalSnapshot> = _snapshot.asStateFlow()
+
+    private fun buildSnapshotLocked(): TerminalSnapshot = TerminalSnapshot(
         version = _version,
         title = _title,
         state = _state,
         statusMessage = _statusMessage,
         scrollOffset = _scrollOffset,
-        scrollbackSize = buffer.scrollbackSize,
+        scrollbackSize = engine.historyCount,
         selectionStart = _selectionStart,
         selectionEnd = _selectionEnd,
         searchQuery = _searchQuery,
@@ -73,71 +89,71 @@ class TerminalController(
         activeSearchIndex = _activeSearchIndex
     )
 
-    private fun publish() {
+    private fun publishLocked() {
         _version++
-        _snapshot.value = buildSnapshot()
+        _snapshot.value = buildSnapshotLocked()
     }
 
-    fun <T> withBuffer(block: (TerminalBuffer) -> T): T = synchronized(lock) { block(buffer) }
+    private fun sendRawToTransport(bytes: ByteArray) {
+        if (bytes.isEmpty()) return
+        transport?.write(bytes)
+    }
 
     fun connect() {
-        synchronized(lock) {
+        synchronized(stateLock) {
             transport?.close()
             _state = SessionState.CONNECTING
             _statusMessage = "正在连接 " + profile.subtitle() + " ..."
-            publish()
+            publishLocked()
         }
 
-        val nextTransport: SessionTransport = when (profile.protocol) {
+        val nextTransport: SessionTransport = transportFactory?.invoke(profile) ?: when (profile.protocol) {
             Protocol.SSH -> SshTransport(profile, credentialStore)
             Protocol.TELNET -> TelnetTransport(profile)
             Protocol.SERIAL -> SerialTransport(profile)
         }
-        synchronized(lock) {
+        synchronized(stateLock) {
             transport = nextTransport
         }
 
         nextTransport.start(
-            cols = synchronized(lock) { buffer.cols },
-            rows = synchronized(lock) { buffer.rows },
+            cols = engine.cols,
+            rows = engine.rows,
             onData = { data ->
-                synchronized(lock) {
-                    val wasAtBottom = _scrollOffset == 0
-                    val prevSb = buffer.scrollbackSize
-                    parser.feed(data)
-                    if (!wasAtBottom) {
-                        val delta = buffer.scrollbackSize - prevSb
-                        _scrollOffset = (_scrollOffset + delta).coerceIn(0, buffer.scrollbackSize)
+                val prevSb = engine.historyCount
+                val wasAtBottom = synchronized(stateLock) { _scrollOffset == 0 }
+                engine.feedBytes(data)
+                if (!wasAtBottom) {
+                    synchronized(stateLock) {
+                        val delta = engine.historyCount - prevSb
+                        _scrollOffset = (_scrollOffset + delta).coerceIn(0, engine.historyCount)
+                        publishLocked()
                     }
-                    if (_searchQuery.isNotEmpty()) {
-                        recomputeSearchLocked(keepActive = true)
-                    }
-                    publish()
                 }
             },
             onConnected = {
-                synchronized(lock) {
+                synchronized(stateLock) {
                     _state = SessionState.CONNECTED
                     _statusMessage = "已连接"
-                    publish()
+                    publishLocked()
                 }
             },
             onDisconnected = { reason ->
-                synchronized(lock) {
+                synchronized(stateLock) {
                     _state = SessionState.DISCONNECTED
                     _statusMessage = reason.ifBlank { "连接已断开" }
-                    parser.feedText("\r\n\u001B[90m[VoiletXterm] $_statusMessage — 按 r 或点击重连\u001B[0m\r\n")
-                    publish()
+                    engine.feedText("\r\n\u001B[90m[VoiletXterm] $_statusMessage — 按 r 或点击重连\u001B[0m\r\n")
+                    publishLocked()
                 }
             }
         )
     }
 
     fun reconnect() {
-        synchronized(lock) {
-            parser.feedText("\r\n\u001B[36m[VoiletXterm] 正在重新连接...\u001B[0m\r\n")
+        synchronized(stateLock) {
+            engine.feedText("\r\n\u001B[36m[VoiletXterm] 正在重新连接...\u001B[0m\r\n")
             _scrollOffset = 0
-            publish()
+            publishLocked()
         }
         connect()
     }
@@ -145,63 +161,72 @@ class TerminalController(
     fun resize(cols: Int, rows: Int) {
         val c = cols.coerceIn(10, 400)
         val r = rows.coerceIn(4, 200)
-        var changed = false
-        synchronized(lock) {
-            if (buffer.cols != c || buffer.rows != r) {
-                buffer.resize(c, r)
-                _scrollOffset = _scrollOffset.coerceIn(0, buffer.scrollbackSize)
-                changed = true
-                publish()
+        val changed = (engine.cols != c || engine.rows != r)
+        if (changed) {
+            engine.resize(c, r)
+            synchronized(stateLock) {
+                _scrollOffset = _scrollOffset.coerceIn(0, engine.historyCount)
+                publishLocked()
             }
         }
-        if (changed) {
-            transport?.resize(c, r)
-        }
+        transport?.resize(c, r)
     }
 
     fun sendBytes(bytes: ByteArray) {
         if (bytes.isEmpty()) return
-        val isDisconnected = synchronized(lock) { _state == SessionState.DISCONNECTED }
+        val isDisconnected = synchronized(stateLock) { _state == SessionState.DISCONNECTED }
         if (isDisconnected) {
             if (bytes.size == 1 && (bytes[0] == 'r'.code.toByte() || bytes[0] == 'R'.code.toByte())) {
                 reconnect()
             }
             return
         }
-        synchronized(lock) {
+        synchronized(stateLock) {
             if (_scrollOffset != 0) {
                 _scrollOffset = 0
-                publish()
+                publishLocked()
             }
-            if (profile.protocol == Protocol.SERIAL && profile.localEcho) {
-                parser.feed(bytes)
-                publish()
-            }
+        }
+        if (profile.protocol == Protocol.SERIAL && profile.localEcho) {
+            engine.feedBytes(bytes)
         }
         transport?.write(bytes)
     }
 
+    fun encodeAndSendAwtKey(keyCode: Int, keyChar: Char, shift: Boolean, alt: Boolean, ctrl: Boolean): Boolean {
+        val bytes = KeyEncoder.encodeAwtKeyPressed(
+            keyCode = keyCode,
+            keyChar = keyChar,
+            shift = shift,
+            alt = alt,
+            ctrl = ctrl,
+            jediTerminal = engine.terminal
+        ) ?: return false
+        clearSelection()
+        sendBytes(bytes)
+        return true
+    }
+
     fun pasteText(text: String) {
         if (text.isEmpty()) return
-        val bracketed = synchronized(lock) { buffer.bracketedPasteMode }
-        sendBytes(KeyEncoder.encodePaste(text, bracketed))
+        sendBytes(KeyEncoder.encodePaste(text, engine.bracketedPasteMode))
     }
 
     fun scrollBy(deltaLines: Int) {
-        synchronized(lock) {
-            val next = (_scrollOffset + deltaLines).coerceIn(0, buffer.scrollbackSize)
+        synchronized(stateLock) {
+            val next = (_scrollOffset + deltaLines).coerceIn(0, engine.historyCount)
             if (next != _scrollOffset) {
                 _scrollOffset = next
-                publish()
+                publishLocked()
             }
         }
     }
 
     fun setSelection(start: GridPos?, end: GridPos?) {
-        synchronized(lock) {
+        synchronized(stateLock) {
             _selectionStart = start
             _selectionEnd = end
-            publish()
+            publishLocked()
         }
     }
 
@@ -209,54 +234,53 @@ class TerminalController(
         setSelection(null, null)
     }
 
-    fun getSelectedText(): String? = synchronized(lock) {
+    fun getSelectedText(): String? = synchronized(stateLock) {
         val s = _selectionStart ?: return null
         val e = _selectionEnd ?: return null
-        buffer.extractText(s, e).takeIf { it.isNotEmpty() }
+        engine.extractText(s, e).takeIf { it.isNotEmpty() }
     }
 
-    fun selectWordAt(absRow: Int, col: Int): String? = synchronized(lock) {
-        val bounds = buffer.findWordBounds(absRow, col) ?: return null
+    fun selectWordAt(absRow: Int, col: Int): String? = synchronized(stateLock) {
+        val bounds = engine.findWordBounds(absRow, col) ?: return null
         _selectionStart = bounds.first
         _selectionEnd = bounds.second
-        publish()
-        buffer.extractText(bounds.first, bounds.second)
+        publishLocked()
+        engine.extractText(bounds.first, bounds.second)
     }
 
-    fun selectLineAt(absRow: Int): String? = synchronized(lock) {
-        val line = buffer.getAbsoluteLine(absRow) ?: return null
+    fun selectLineAt(absRow: Int): String? = synchronized(stateLock) {
         val start = GridPos(absRow, 0)
-        val end = GridPos(absRow, (line.cells.size - 1).coerceAtLeast(0))
+        val end = GridPos(absRow, (engine.cols - 1).coerceAtLeast(0))
         _selectionStart = start
         _selectionEnd = end
-        publish()
-        buffer.extractText(start, end)
+        publishLocked()
+        engine.extractText(start, end)
     }
 
     fun updateSearch(query: String) {
-        synchronized(lock) {
+        synchronized(stateLock) {
             _searchQuery = query
             recomputeSearchLocked(keepActive = false)
             scrollToActiveMatchLocked()
-            publish()
+            publishLocked()
         }
     }
 
     fun nextSearchMatch() {
-        synchronized(lock) {
+        synchronized(stateLock) {
             if (_searchMatches.isEmpty()) return
             _activeSearchIndex = (_activeSearchIndex + 1) % _searchMatches.size
             scrollToActiveMatchLocked()
-            publish()
+            publishLocked()
         }
     }
 
     fun prevSearchMatch() {
-        synchronized(lock) {
+        synchronized(stateLock) {
             if (_searchMatches.isEmpty()) return
             _activeSearchIndex = if (_activeSearchIndex <= 0) _searchMatches.size - 1 else _activeSearchIndex - 1
             scrollToActiveMatchLocked()
-            publish()
+            publishLocked()
         }
     }
 
@@ -266,7 +290,7 @@ class TerminalController(
             _activeSearchIndex = -1
             return
         }
-        _searchMatches = buffer.search(_searchQuery, ignoreCase = true)
+        _searchMatches = engine.search(_searchQuery, ignoreCase = true)
         _activeSearchIndex = when {
             _searchMatches.isEmpty() -> -1
             keepActive && _activeSearchIndex in _searchMatches.indices -> _activeSearchIndex
@@ -276,19 +300,21 @@ class TerminalController(
 
     private fun scrollToActiveMatchLocked() {
         val match = _searchMatches.getOrNull(_activeSearchIndex) ?: return
-        val topOfScreenAbs = buffer.scrollbackSize - _scrollOffset
-        val bottomOfScreenAbs = topOfScreenAbs + buffer.rows - 1
+        val hist = engine.historyCount
+        val topOfScreenAbs = hist - _scrollOffset
+        val bottomOfScreenAbs = topOfScreenAbs + engine.rows - 1
         if (match.absRow !in topOfScreenAbs..bottomOfScreenAbs) {
-            val targetTop = (match.absRow - buffer.rows / 2).coerceIn(0, buffer.scrollbackSize)
-            _scrollOffset = (buffer.scrollbackSize - targetTop).coerceIn(0, buffer.scrollbackSize)
+            val targetTop = (match.absRow - engine.rows / 2).coerceIn(0, hist)
+            _scrollOffset = (hist - targetTop).coerceIn(0, hist)
         }
     }
 
     fun close() {
-        synchronized(lock) {
+        synchronized(stateLock) {
             transport?.close()
             transport = null
             _state = SessionState.DISCONNECTED
         }
+        engine.close()
     }
 }
