@@ -104,6 +104,7 @@ fun TerminalCanvas(
     onZoomReset: () -> Unit,
     onToggleSearch: () -> Unit,
     onToggleSplit: () -> Unit,
+    focusRequestToken: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val snap by controller.snapshot.collectAsState()
@@ -148,7 +149,7 @@ fun TerminalCanvas(
         }
     }
 
-    LaunchedEffect(isActivePane, controller) {
+    LaunchedEffect(isActivePane, controller, focusRequestToken) {
         if (isActivePane) {
             try {
                 focusRequester.requestFocus()

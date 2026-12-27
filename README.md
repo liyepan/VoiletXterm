@@ -32,6 +32,6 @@ voiletxterm --version                       # 查看版本
 ./gradlew test                              # 运行全部单元测试
 ./gradlew run                               # 启动桌面应用
 ./packaging/stage-linux.sh build/stage      # 组装 Linux 自包含运行目录并校验 glibc
-./packaging/build-deb.sh build/stage 2.1.0 amd64 dist
-./packaging/build-rpm.sh build/stage 2.1.0 x86_64 dist
+./packaging/build-deb.sh build/stage 2.2.0 amd64 dist
+./packaging/build-rpm.sh build/stage 2.2.0 x86_64 dist
 ```

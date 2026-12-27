@@ -22,6 +22,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.PlainTooltip
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Menu
@@ -103,6 +110,7 @@ fun MainWorkspace(
     var showSessionDialog by remember { mutableStateOf(false) }
     var dialogDefaultProtocol by remember { mutableStateOf(Protocol.SSH) }
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var terminalFocusToken by remember { mutableStateOf(0) }
 
     fun updateConfig(next: AppConfig) {
         config = next
@@ -219,6 +227,38 @@ fun MainWorkspace(
 
                         // Active tab actions
                         if (activeTab != null) {
+                            val toolbarController = activeTab.activeController
+                            val toolbarSnap by toolbarController.snapshot.collectAsState()
+                            val canCopy = toolbarSnap.selectionStart != null &&
+                                toolbarSnap.selectionEnd != null &&
+                                ClipboardActions.hasSelection(toolbarController)
+                            ToolbarIconButton(
+                                tooltip = "复制选中内容 (Ctrl+Shift+C)",
+                                enabled = canCopy,
+                                onClick = {
+                                    ClipboardActions.copySelection(toolbarController)
+                                    terminalFocusToken++
+                                }
+                            ) {
+                                Icon(
+                                    Icons.Rounded.ContentCopy,
+                                    contentDescription = "复制 (Ctrl+Shift+C)",
+                                    tint = if (canCopy) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                )
+                            }
+                            ToolbarIconButton(
+                                tooltip = "粘贴剪贴板内容 (Ctrl+Shift+V)",
+                                onClick = {
+                                    ClipboardActions.pasteClipboard(toolbarController)
+                                    terminalFocusToken++
+                                }
+                            ) {
+                                Icon(
+                                    Icons.Rounded.ContentPaste,
+                                    contentDescription = "粘贴 (Ctrl+Shift+V)",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                             IconButton(onClick = { activeTab.searchVisible = !activeTab.searchVisible }) {
                                 Icon(
                                     Icons.Rounded.Search,
@@ -319,7 +359,8 @@ fun MainWorkspace(
                                     updateConfig(config.copy(fontSizeSp = next))
                                 },
                                 onZoomReset = { updateConfig(config.copy(fontSizeSp = 14f)) },
-                                onToggleSplit = { toggleSplit(activeTab) }
+                                onToggleSplit = { toggleSplit(activeTab) },
+                                focusRequestToken = terminalFocusToken
                             )
                         }
                     }
@@ -419,7 +460,8 @@ private fun TerminalTabWorkspace(
     autoCopyOnSelect: Boolean,
     onZoomDelta: (Float) -> Unit,
     onZoomReset: () -> Unit,
-    onToggleSplit: () -> Unit
+    onToggleSplit: () -> Unit,
+    focusRequestToken: Int = 0
 ) {
     val activeController = tab.activeController
     val activeSnap by activeController.snapshot.collectAsState()
@@ -464,6 +506,7 @@ private fun TerminalTabWorkspace(
                     onZoomReset = onZoomReset,
                     onToggleSearch = { tab.searchVisible = !tab.searchVisible },
                     onToggleSplit = onToggleSplit,
+                        focusRequestToken = focusRequestToken,
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
@@ -479,6 +522,7 @@ private fun TerminalTabWorkspace(
                         onZoomReset = onZoomReset,
                         onToggleSearch = { tab.searchVisible = !tab.searchVisible },
                         onToggleSplit = onToggleSplit,
+                        focusRequestToken = focusRequestToken,
                         modifier = Modifier.weight(1f).fillMaxHeight()
                     )
                     TerminalCanvas(
@@ -492,6 +536,7 @@ private fun TerminalTabWorkspace(
                         onZoomReset = onZoomReset,
                         onToggleSearch = { tab.searchVisible = !tab.searchVisible },
                         onToggleSplit = onToggleSplit,
+                        focusRequestToken = focusRequestToken,
                         modifier = Modifier.weight(1f).fillMaxHeight()
                     )
                 }
@@ -549,6 +594,25 @@ private fun TerminalTabWorkspace(
                     }
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ToolbarIconButton(
+    tooltip: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    content: @Composable () -> Unit
+) {
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        tooltip = { PlainTooltip { Text(tooltip) } },
+        state = rememberTooltipState()
+    ) {
+        IconButton(onClick = onClick, enabled = enabled) {
+            content()
         }
     }
 }
