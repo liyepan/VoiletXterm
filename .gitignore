@@ -1,8 +1,5 @@
-.gradle/
-build/
-dist/
-out/
+/target/
+/dist/
 .idea/
 *.iml
-*.hprof
 *.log

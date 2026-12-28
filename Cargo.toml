@@ -1,0 +1,32 @@
+[package]
+name = "voiletxterm"
+version = "3.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+nsh-core = "=0.11.1"
+nsh-base = "=0.11.1"
+alacritty_terminal = { version = "=0.26.0", default-features = false }
+portable-pty = "0.9"
+serialport = { version = "4.10", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+aes-gcm = "0.10"
+sha2 = "0.10"
+base64 = "0.22"
+log = "0.4"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nsh-platform-linux = { version = "=0.11.1", default-features = false, features = ["svg", "net"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+nsh-platform-windows = { version = "=0.11.1", default-features = false, features = ["svg", "net"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

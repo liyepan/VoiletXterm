@@ -20,20 +20,20 @@ cat > "$top/SPECS/voiletxterm.spec" <<EOF
 Name:           voiletxterm
 Version:        $version
 Release:        1
-Summary:        VoiletXterm - Compose Multiplatform Material 3 SSH / Telnet / Serial Terminal
+Summary:        VoiletXterm - Native Shell Material SSH / Telnet / Serial Terminal
 License:        MIT
 URL:            https://git.linuxacme.com/liyepan/VoiletXterm
 BuildArch:      $arch
 AutoReqProv:    no
-Requires:       glibc, libX11, libXext, libXrender, libXtst, libXi, fontconfig, freetype, zlib
+Requires:       gtk4 >= 4.14, glibc, fontconfig, freetype
 Recommends:     openssh-clients, mesa-libGL, libsecret
 
 %description
-A modern cross-platform terminal workspace built with Kotlin, JetBrains Compose
-Multiplatform, and official Google Material Design 3 (Material You).
-Supports SSH over real PTY (pty4j), built-in Telnet (IAC/NAWS), and serial ports
-(jSerialComm), with bundled JetBrains Mono NL font, stripped Temurin JRE,
-multi-tab & split panes, and in-tab search.
+A native cross-platform terminal workspace written in Rust on Native Shell 0.11.1
+with a Material-inspired UI. Terminal emulation is powered by alacritty_terminal.
+Supports SSH over a real PTY (system ssh), built-in Telnet, and serial ports,
+with the bundled JetBrains Mono NL font, multi-tab & split panes, and in-tab search.
+Requires GTK 4.14 or newer (Fedora 40+).
 
 %install
 rm -rf %{buildroot}
@@ -42,7 +42,6 @@ cp -a "$stage"/usr %{buildroot}/usr
 
 %files
 /usr/bin/voiletxterm
-/usr/lib/voiletxterm
 /usr/share/applications/voiletxterm.desktop
 /usr/share/icons/hicolor/256x256/apps/voiletxterm.png
 /usr/share/doc/voiletxterm/OFL.txt
