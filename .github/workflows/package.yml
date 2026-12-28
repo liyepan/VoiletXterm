@@ -143,7 +143,15 @@ jobs:
 
           (cd build/deploy && 7z a -tzip "../../dist/voiletxterm-${APP_VERSION}-windows-x86_64-portable.zip" .)
 
-          "/c/Program Files (x86)/NSIS/makensis.exe" \
+          if ! command -v makensis >/dev/null 2>&1; then
+            if [ -x "/c/Program Files (x86)/NSIS/makensis.exe" ]; then
+              export PATH="/c/Program Files (x86)/NSIS:$PATH"
+            else
+              choco install nsis -y --no-progress
+              export PATH="/c/Program Files (x86)/NSIS:$PATH"
+            fi
+          fi
+          makensis \
             -DAPP_VERSION="${APP_VERSION}" \
             -DDEPLOY_DIR="$(cygpath -w "$PWD/build/deploy")" \
             -DICON_FILE="$(cygpath -w "$PWD/packaging/voiletxterm.ico")" \
