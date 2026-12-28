@@ -1,3 +1,4 @@
+#![cfg(unix)]
 //! Real GNU nano end-to-end test: portable-pty + alacritty_terminal through PaneController.
 use std::sync::Arc;
 use std::time::{Duration, Instant};

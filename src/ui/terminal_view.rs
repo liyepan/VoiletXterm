@@ -437,6 +437,13 @@ pub fn terminal_view(props: TerminalViewProps) -> impl IntoElement {
         .on_key_down(move |e: &nsh_core::KeyEvent| {
             let k = e.key.to_lowercase();
             let m = e.modifiers;
+            #[cfg(not(target_os = "linux"))]
+            if m.ctrl && !m.alt && !m.shift && k == "q" {
+                pane_keys.poll();
+                pane_keys.key("q", Mods { ctrl: true, ..Mods::default() });
+                tick_keys.update(|t| *t += 1);
+                return;
+            }
             if k == "f11" && !m.ctrl && !m.alt && !m.shift {
                 pane_keys.poll();
                 pane_keys.key("F11", Mods::default());
