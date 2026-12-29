@@ -132,6 +132,33 @@ jobs:
       - name: 构建 release
         run: cargo build --release --locked
 
+      - name: Windows 启动与图标渲染冒烟截图
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path windows-smoke | Out-Null
+          $proc = Start-Process -FilePath "target\release\voiletxterm.exe" -PassThru
+          Start-Sleep -Seconds 4
+          if ($proc.HasExited) {
+            throw "voiletxterm.exe exited prematurely with code $($proc.ExitCode)"
+          }
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -AssemblyName System.Drawing
+          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
+          $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+          $gfx.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+          $bmp.Save("windows-smoke\voiletxterm-windows.png", [System.Drawing.Imaging.ImageFormat]::Png)
+          $gfx.Dispose()
+          $bmp.Dispose()
+          Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+
+      - name: 上传 Windows 截图
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-smoke-screenshot
+          path: windows-smoke/voiletxterm-windows.png
+          if-no-files-found: warn
+
       - name: 打包便携 zip 与 NSIS 安装包
         shell: bash
         run: |
@@ -139,6 +166,7 @@ jobs:
           mkdir -p build/deploy dist
           cp target/release/voiletxterm.exe build/deploy/voiletxterm.exe
           cp resources/fonts/OFL.txt build/deploy/OFL.txt
+          cp resources/icons/LUCIDE_LICENSE.txt build/deploy/LUCIDE_LICENSE.txt
           ls -la build/deploy
 
           (cd build/deploy && 7z a -tzip "../../dist/voiletxterm-${APP_VERSION}-windows-x86_64-portable.zip" .)
@@ -187,6 +215,7 @@ jobs:
       - name: 下载所有产物
         uses: actions/download-artifact@v4
         with:
+          pattern: voiletxterm-*
           path: dist
           merge-multiple: true
 

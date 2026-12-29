@@ -1,414 +1,440 @@
+//! Session create/edit and Settings dialogs styled with NSH's native theme and components.
+use std::rc::Rc;
 
-trait ActiveBorder: Sized {
-    fn when_active_border(self, on: bool, color: impl Fn() -> Rgba + 'static) -> Self;
-}
+use nsh_base::theme;
+use nsh_core::element::IntoElement;
+use nsh_core::prelude::*;
 
-impl ActiveBorder for nsh_core::element::View {
-    fn when_active_border(self, on: bool, color: impl Fn() -> Rgba + 'static) -> Self {
-        if on {
-            self.border(px(1.5)).border_color(color)
-        } else {
-            self
-        }
-    }
-}
+use crate::credentials::CredentialStore;
+use crate::model::{
+    AppConfig, Protocol, SerialFlowControl, SerialParity, SessionProfile, ThemeMode,
+};
+use crate::transport::list_serial_ports;
+use crate::ui::components::{
+    ButtonVariant, field_label, section_heading, ui_button, ui_button_with_icon, ui_dialog_backdrop,
+    ui_input, ui_option, ui_switch,
+};
+use crate::ui::icons::Icon;
 
-fn modal_backdrop(child: impl IntoElement) -> impl IntoElement {
-    view()
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .bottom_0()
-        .items_center()
-        .justify_center()
-        .bg(with_alpha(0x000000, 110))
-        .on_press(move |_: &PressEvent| {})
-        .child(child)
-}
-
-fn session_dialog(
-    state: DialogState,
-    cols: Signal<Colors>,
-    sessions: Signal<Vec<SessionProfile>>,
+pub fn session_dialog(
+    initial: Option<SessionProfile>,
+    default_protocol: Protocol,
     credentials: CredentialStore,
-    save_sessions: Rc<dyn Fn(Vec<SessionProfile>)>,
-    open_session: Rc<dyn Fn(SessionProfile)>,
-    dialog: Signal<Option<DialogState>>,
+    on_dismiss: Rc<dyn Fn()>,
+    on_save: Rc<dyn Fn(SessionProfile, bool)>,
 ) -> impl IntoElement {
-    let is_edit = state.editing.is_some();
-    let base = state.editing.clone().unwrap_or_else(|| SessionProfile {
-        protocol: state.default_protocol,
-        port: if state.default_protocol == Protocol::TELNET { 23 } else { 22 },
-        serial_port: if cfg!(windows) { "COM3".into() } else { "/dev/ttyUSB0".into() },
-        ..Default::default()
+    let t = theme();
+    let is_edit = initial.is_some();
+    let init = initial.unwrap_or_else(|| SessionProfile {
+        protocol: default_protocol,
+        port: if default_protocol == Protocol::TELNET { 23 } else { 22 },
+        ..SessionProfile::default()
     });
-    let protocol = signal(base.protocol);
-    let name = signal(base.name.clone());
-    let host = signal(base.host.clone());
-    let port = signal(base.port.to_string());
-    let username = signal(base.username.clone());
-    let password = signal(String::new());
-    let show_password = signal(false);
-    let clear_password = signal(false);
-    let identity = signal(base.identity_file.clone());
-    let extra = signal(base.extra_ssh_args.clone());
-    let serial_port = signal(base.serial_port.clone());
-    let baud = signal(base.baud_rate);
-    let data_bits = signal(base.data_bits);
-    let parity = signal(base.parity);
-    let stop_bits = signal(base.stop_bits);
-    let flow = signal(base.flow_control);
-    let local_echo = signal(base.local_echo);
-    let ports: Signal<Vec<String>> = signal(Vec::new());
-    let error: Signal<Option<String>> = signal(None);
-    let had_saved = base.has_saved_password;
-    let base_id = base.id.clone();
-    let base_group = base.group.clone();
-    let base_last = base.last_used_at;
+    let init_id = init.id.clone();
+    let existing_pw = if init.has_saved_password {
+        credentials.load_password(&init_id).unwrap_or_default()
+    } else {
+        String::new()
+    };
 
-    let build = move |connect: bool| {
-        let proto = protocol.get_untracked();
-        let mut p = SessionProfile {
-            id: base_id.clone(),
-            name: name.get_untracked().trim().to_string(),
-            protocol: proto,
-            host: host.get_untracked().trim().to_string(),
-            port: port.get_untracked().trim().parse::<i32>().unwrap_or(0),
-            username: username.get_untracked().trim().to_string(),
-            identity_file: identity.get_untracked().trim().to_string(),
-            extra_ssh_args: extra.get_untracked().trim().to_string(),
-            has_saved_password: had_saved,
-            serial_port: serial_port.get_untracked().trim().to_string(),
-            baud_rate: baud.get_untracked(),
-            data_bits: data_bits.get_untracked(),
-            parity: parity.get_untracked(),
-            stop_bits: stop_bits.get_untracked(),
-            flow_control: flow.get_untracked(),
-            local_echo: local_echo.get_untracked(),
-            group: base_group.clone(),
-            last_used_at: base_last,
-        };
-        match proto {
+    let protocol = signal(init.protocol);
+    let name = signal(init.name.clone());
+    let host = signal(init.host.clone());
+    let port = signal(init.port.to_string());
+    let username = signal(init.username.clone());
+    let password = signal(existing_pw);
+    let show_pw = signal(false);
+    let identity = signal(init.identity_file.clone());
+    let extra_args = signal(init.extra_ssh_args.clone());
+    let serial_port = signal(init.serial_port.clone());
+    let baud = signal(init.baud_rate);
+    let data_bits = signal(init.data_bits);
+    let parity = signal(init.parity);
+    let stop_bits = signal(init.stop_bits);
+    let flow = signal(init.flow_control);
+    let local_echo = signal(init.local_echo);
+    let detected = signal(list_serial_ports());
+    let error = signal(Option::<String>::None);
+
+    let submit = {
+        let on_save = on_save.clone();
+        let creds = credentials.clone();
+        let id = init_id.clone();
+        let last_used = init.last_used_at;
+        let group = init.group.clone();
+        Rc::new(move |and_connect: bool| {
+            let p = protocol.get();
+            match p {
+                Protocol::SSH | Protocol::TELNET => {
+                    if host.get().trim().is_empty() {
+                        error.set(Some("请输入主机地址或 IP".into()));
+                        return;
+                    }
+                }
+                Protocol::SERIAL => {
+                    if serial_port.get().trim().is_empty() {
+                        error.set(Some("请输入或选择串口设备名".into()));
+                        return;
+                    }
+                }
+            }
+            let pw = password.get();
+            if p == Protocol::SSH {
+                if pw.is_empty() {
+                    creds.delete_password(&id);
+                } else {
+                    creds.save_password(&id, &pw);
+                }
+            }
+            let default_port = if p == Protocol::TELNET { 23 } else { 22 };
+            let prof = SessionProfile {
+                id: id.clone(),
+                name: name.get().trim().to_string(),
+                protocol: p,
+                host: host.get().trim().to_string(),
+                port: port.get().trim().parse().unwrap_or(default_port),
+                username: username.get().trim().to_string(),
+                identity_file: identity.get().trim().to_string(),
+                extra_ssh_args: extra_args.get().trim().to_string(),
+                has_saved_password: p == Protocol::SSH && !pw.is_empty(),
+                serial_port: serial_port.get().trim().to_string(),
+                baud_rate: baud.get(),
+                data_bits: data_bits.get(),
+                parity: parity.get(),
+                stop_bits: stop_bits.get(),
+                flow_control: flow.get(),
+                local_echo: local_echo.get(),
+                group: group.clone(),
+                last_used_at: last_used,
+            };
+            on_save(prof, and_connect);
+        })
+    };
+
+    let body = view()
+        .flex_col()
+        .gap(px(12.0))
+        .child({
+            let mut row = view().flex_row().gap(px(6.0));
+            for p in Protocol::ALL_PROTOCOLS {
+                row = row.child(ui_option(
+                    p.display_name(),
+                    move || protocol.get() == p,
+                    move || {
+                        protocol.set(p);
+                        if p == Protocol::SSH && port.get() == "23" {
+                            port.set("22".into());
+                        } else if p == Protocol::TELNET && port.get() == "22" {
+                            port.set("23".into());
+                        }
+                        error.set(None);
+                    },
+                ));
+            }
+            row
+        })
+        .child(
+            view()
+                .flex_col()
+                .gap(px(4.0))
+                .child(field_label("会话名称（可选）"))
+                .child(ui_input(name, "留空则自动使用主机或串口名", false)),
+        )
+        .child(dynamic(move || match protocol.get() {
             Protocol::SSH | Protocol::TELNET => {
-                if p.host.is_empty() {
-                    error.set(Some("请输入主机地址或 IP".into()));
-                    return;
+                let is_ssh = protocol.get() == Protocol::SSH;
+                let mut col = view().flex_col().gap(px(10.0)).child(
+                    view()
+                        .flex_row()
+                        .gap(px(10.0))
+                        .child(
+                            view()
+                                .flex_1()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(field_label("主机 / IP"))
+                                .child(ui_input(host, "192.168.1.10 或 host-alias", false)),
+                        )
+                        .child(
+                            view()
+                                .w(px(88.0))
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(field_label("端口"))
+                                .child(ui_input(port, "22", false)),
+                        ),
+                );
+                if is_ssh {
+                    col = col
+                        .child(
+                            view()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(field_label("用户名（可选，留空走 ~/.ssh/config）"))
+                                .child(ui_input(username, "root", false)),
+                        )
+                        .child(
+                            view()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(field_label("密码（可选，安全保存到系统凭据库）"))
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .gap(px(8.0))
+                                        .items_center()
+                                        .child(view().flex_1().child(dynamic(move || {
+                                            ui_input(password, "••••••••", !show_pw.get())
+                                        })))
+                                        .child(dynamic(move || {
+                                            ui_button_with_icon(
+                                                if show_pw.get() { Icon::EyeOff } else { Icon::Eye },
+                                                if show_pw.get() { "隐藏" } else { "显示" },
+                                                ButtonVariant::Outline,
+                                                move || show_pw.update(|b| *b = !*b),
+                                            )
+                                        })),
+                                ),
+                        )
+                        .child(
+                            view()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(field_label("私钥路径（可选，如 ~/.ssh/id_ed25519）"))
+                                .child(ui_input(identity, "~/.ssh/id_ed25519", false)),
+                        )
+                        .child(
+                            view()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(field_label("附加 SSH 参数（可选，如 -J jumpbox）"))
+                                .child(ui_input(extra_args, "-J jumpbox", false)),
+                        );
                 }
-                if !(1..=65535).contains(&p.port) {
-                    error.set(Some("端口必须在 1–65535 之间".into()));
-                    return;
-                }
+                col.into_element()
             }
             Protocol::SERIAL => {
-                if p.serial_port.is_empty() {
-                    error.set(Some("请选择或输入串口设备路径（如 /dev/ttyUSB0 或 COM3）".into()));
-                    return;
-                }
-            }
-        }
-        let pw = password.get_untracked();
-        if proto == Protocol::SSH {
-            if clear_password.get_untracked() && pw.is_empty() {
-                credentials.delete_password(&p.id);
-                p.has_saved_password = false;
-            } else if !pw.is_empty() {
-                credentials.save_password(&p.id, &pw);
-                p.has_saved_password = true;
-            }
-        }
-        let mut list = sessions.get_untracked();
-        if let Some(i) = list.iter().position(|s| s.id == p.id) {
-            list[i] = p.clone();
-        } else {
-            list.insert(0, p.clone());
-        }
-        save_sessions(list);
-        dialog.set(None);
-        if connect {
-            open_session(p);
-        }
-    };
-    let build = Rc::new(build);
-    let b_save = build.clone();
-    let b_connect = build.clone();
-
-    let body = move || {
-        let proto = protocol.get();
-        let mut col = view().flex_col().gap(px(10.0)).w_full();
-        col = col.child(
-            view().flex_row().gap(px(8.0)).children(Protocol::ALL_PROTOCOLS.iter().map(|&pr| {
-                chip(pr.display_name().to_string(), move || protocol.get() == pr, cols, move || {
-                    protocol.set(pr);
-                    let cur = port.get_untracked();
-                    if pr == Protocol::TELNET && cur == "22" {
-                        port.set("23".into());
-                    } else if pr == Protocol::SSH && cur == "23" {
-                        port.set("22".into());
-                    }
-                })
-            }).collect::<Vec<_>>()),
-        );
-        col = col
-            .child(label_text("会话名称（可选）", cols))
-            .child(field(name, "留空则自动使用主机/串口名", cols, false));
-        if proto != Protocol::SERIAL {
-            col = col.child(
-                view()
-                    .flex_row()
+                let mut col = view()
+                    .flex_col()
                     .gap(px(10.0))
                     .child(
                         view()
                             .flex_col()
-                            .gap(px(6.0))
-                            .flex_1()
-                            .child(label_text("主机 / IP", cols))
-                            .child(field(host, "192.168.1.10 或 host-alias", cols, false)),
+                            .gap(px(4.0))
+                            .child(field_label("串口设备"))
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .gap(px(8.0))
+                                    .items_center()
+                                    .child(view().flex_1().child(ui_input(serial_port, "/dev/ttyUSB0 或 COM3", false)))
+                                    .child(ui_button_with_icon(
+                                        Icon::RefreshCw,
+                                        "扫描",
+                                        ButtonVariant::Outline,
+                                        move || detected.set(list_serial_ports()),
+                                    )),
+                            ),
                     )
-                    .child(
-                        view()
-                            .flex_col()
-                            .gap(px(6.0))
-                            .w(px(110.0))
-                            .child(label_text("端口", cols))
-                            .child(field(port, "22", cols, false)),
-                    ),
-            );
-        }
-        if proto == Protocol::SSH {
-            col = col
-                .child(label_text("用户名（可选，留空走 ~/.ssh/config）", cols))
-                .child(field(username, "root", cols, false))
-                .child(label_text(
-                    if had_saved { "密码（已存于钥匙串，留空保持不变）" } else { "密码（可选，安全保存到系统钥匙串）" },
-                    cols,
-                ))
-                .child(
-                    view()
-                        .flex_row()
-                        .gap(px(8.0))
-                        .items_center()
-                        .child(view().flex_1().child(
-                            input()
-                                .h(px(42.0))
-                                .px(px(12.0))
-                                .rounded(px(10.0))
-                                .border(px(1.0))
-                                .border_color(move || c(cols.get().outline))
-                                .bg(move || c(cols.get().surface_container_high))
-                                .text_color(move || c(cols.get().on_surface))
-                                .text_size(px(14.0))
-                                .placeholder("••••••••".to_string())
-                                .masked(move || !show_password.get())
-                                .value(move || password.get())
-                                .on_change(move |t: &str| password.set(t.to_string())),
-                        ))
-                        .child(button("显示/隐藏", ButtonKind::Outlined, cols, move || show_password.update(|v| *v = !*v))),
-                );
-            if had_saved {
-                col = col.child(toggle("清除已保存的钥匙串密码", clear_password, cols, |_| {}));
-            }
-            col = col
-                .child(label_text("私钥路径（可选，如 ~/.ssh/id_ed25519）", cols))
-                .child(field(identity, "~/.ssh/id_ed25519", cols, false))
-                .child(label_text("附加 SSH 参数（可选，如 -J jumpbox）", cols))
-                .child(field(extra, "-J jumpbox", cols, false));
-        }
-        if proto == Protocol::SERIAL {
-            col = col
-                .child(label_text("串口设备", cols))
-                .child(
-                    view()
-                        .flex_row()
-                        .gap(px(8.0))
-                        .items_center()
-                        .child(view().flex_1().child(field(serial_port, "/dev/ttyUSB0 或 COM3", cols, false)))
-                        .child(button("扫描", ButtonKind::Outlined, cols, move || {
-                            ports.set(list_serial_ports().into_iter().map(|(n, _)| n).collect());
-                        })),
-                );
-            let found = ports.get();
-            if !found.is_empty() {
-                col = col.child(view().flex_row().gap(px(6.0)).flex_wrap().children(
-                    found
-                        .into_iter()
-                        .map(|n| {
-                            let n4 = n.clone();
-                            let n5 = n.clone();
-                            chip(n, move || serial_port.get() == n4, cols, {
-                                let n3 = n5.clone();
-                                move || serial_port.set(n3.clone())
-                            })
-                        })
-                        .collect::<Vec<_>>(),
-                ));
-            }
-            col = col.child(label_text("波特率", cols)).child(
-                view().flex_row().gap(px(6.0)).flex_wrap().children(
-                    [9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600]
-                        .into_iter()
-                        .map(|b| chip(b.to_string(), move || baud.get() == b, cols, move || baud.set(b)))
-                        .collect::<Vec<_>>(),
-                ),
-            );
-            col = col.child(label_text("数据位 / 校验 / 停止位", cols)).child(
-                view()
-                    .flex_row()
-                    .gap(px(6.0))
-                    .flex_wrap()
-                    .children([5, 6, 7, 8].into_iter().map(|d| chip(format!("{d} 位"), move || data_bits.get() == d, cols, move || data_bits.set(d))).collect::<Vec<_>>())
-                    .child(view().w(px(8.0)))
-                    .children(SerialParity::ALL.into_iter().map(|p| chip(p.label().to_string(), move || parity.get() == p, cols, move || parity.set(p))).collect::<Vec<_>>())
-                    .child(view().w(px(8.0)))
-                    .children([1, 2].into_iter().map(|s| chip(format!("停止 {s}"), move || stop_bits.get() == s, cols, move || stop_bits.set(s))).collect::<Vec<_>>()),
-            );
-            col = col.child(label_text("流控", cols)).child(view().flex_row().gap(px(6.0)).children(
-                SerialFlowControl::ALL.into_iter().map(|f| chip(f.label().to_string(), move || flow.get() == f, cols, move || flow.set(f))).collect::<Vec<_>>(),
-            ));
-            col = col.child(toggle("本地回显 (Local Echo)", local_echo, cols, |_| {}));
-        }
-        if let Some(e) = error.get() {
-            col = col.child(text(e).text_size(px(13.0)).text_color(move || c(cols.get().error)));
-        }
-        col
-    };
+                    .child(dynamic(move || {
+                        let ports = detected.get();
+                        if ports.is_empty() {
+                            return view().into_element();
+                        }
+                        let mut row = view().flex_row().flex_wrap().gap(px(6.0));
+                        for p in ports {
+                            let n = p.0.clone();
+                            let n_sel = n.clone();
+                            let n_set = n.clone();
+                            row = row.child(ui_option(
+                                n,
+                                move || serial_port.get() == n_sel,
+                                move || serial_port.set(n_set.clone()),
+                            ));
+                        }
+                        row.into_element()
+                    }));
 
-    modal_backdrop(
-        view()
-            .flex_col()
-            .w(px(560.0))
-            .max_w_full()
-            .max_h_full()
-            .rounded(px(24.0))
-            .bg(move || c(cols.get().surface_container_high))
-            .p(px(24.0))
-            .gap(px(14.0))
-            .child(
-                text(if is_edit { "编辑会话" } else { "新建会话" })
-                    .text_size(px(22.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(move || c(cols.get().on_surface)),
-            )
-            .child(scroll().flex_shrink(1.0).min_h(px(0.0)).child(dynamic(body)))
-            .child(
-                view()
-                    .flex_row()
-                    .justify_end()
-                    .gap(px(8.0))
-                    .child(button("取消", ButtonKind::Text, cols, move || dialog.set(None)))
-                    .child(button("仅保存", ButtonKind::Tonal, cols, move || b_save(false)))
-                    .child(button("保存并连接", ButtonKind::Filled, cols, move || b_connect(true))),
-            ),
+                let mut baud_row = view().flex_row().flex_wrap().gap(px(6.0));
+                for b in [9600i32, 19200, 38400, 57600, 115200, 230400, 460800, 921600] {
+                    baud_row = baud_row.child(ui_option(
+                        b.to_string(),
+                        move || baud.get() == b,
+                        move || baud.set(b),
+                    ));
+                }
+                col = col.child(view().flex_col().gap(px(4.0)).child(field_label("波特率")).child(baud_row));
+
+                let mut bits_row = view().flex_row().flex_wrap().gap(px(6.0));
+                for db in [5i32, 6, 7, 8] {
+                    bits_row = bits_row.child(ui_option(
+                        format!("{db} 位"),
+                        move || data_bits.get() == db,
+                        move || data_bits.set(db),
+                    ));
+                }
+                for (par, lbl) in [(SerialParity::NONE, "None"), (SerialParity::EVEN, "Even"), (SerialParity::ODD, "Odd")] {
+                    bits_row = bits_row.child(ui_option(lbl, move || parity.get() == par, move || parity.set(par)));
+                }
+                for sb in [1i32, 2] {
+                    bits_row = bits_row.child(ui_option(
+                        format!("停止 {sb}"),
+                        move || stop_bits.get() == sb,
+                        move || stop_bits.set(sb),
+                    ));
+                }
+                col = col.child(view().flex_col().gap(px(4.0)).child(field_label("数据位 / 校验 / 停止位")).child(bits_row));
+
+                let mut flow_row = view().flex_row().gap(px(6.0));
+                for (fc, lbl) in [
+                    (SerialFlowControl::NONE, "None"),
+                    (SerialFlowControl::RTS_CTS, "RTS/CTS"),
+                    (SerialFlowControl::XON_XOFF, "XON/XOFF"),
+                ] {
+                    flow_row = flow_row.child(ui_option(lbl, move || flow.get() == fc, move || flow.set(fc)));
+                }
+                col = col
+                    .child(view().flex_col().gap(px(4.0)).child(field_label("流控")).child(flow_row))
+                    .child(ui_switch(local_echo, "本地回显 (Local Echo)", |_| {}));
+                col.into_element()
+            }
+        }))
+        .child(dynamic(move || {
+            if let Some(msg) = error.get() {
+                text(msg).text_size(px(12.0)).text_color(t.destructive).into_element()
+            } else {
+                view().into_element()
+            }
+        }));
+
+    let d1 = on_dismiss.clone();
+    let s1 = submit.clone();
+    let s2 = submit.clone();
+    let footer = view()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .child(ui_button("取消", ButtonVariant::Ghost, move || d1()))
+        .child(ui_button("仅保存", ButtonVariant::Outline, move || s1(false)))
+        .child(ui_button("保存并连接", ButtonVariant::Primary, move || s2(true)));
+
+    ui_dialog_backdrop(
+        520.0,
+        if is_edit { "编辑会话" } else { "新建会话" },
+        on_dismiss,
+        body,
+        footer,
     )
 }
 
-fn settings_dialog(
-    cols: Signal<Colors>,
+pub fn settings_dialog(
     config: Signal<AppConfig>,
-    save_config: Rc<dyn Fn(AppConfig)>,
-    settings_open: Signal<bool>,
+    on_update: Rc<dyn Fn(AppConfig)>,
+    on_dismiss: Rc<dyn Fn()>,
 ) -> impl IntoElement {
-    let section = move |s: &'static str| {
-        text(s).text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(move || c(cols.get().primary))
-    };
-    let body = move || {
-        let cfg = config.get();
-        let mut col = view().flex_col().gap(px(10.0)).w_full();
-        let sv = save_config.clone();
-        col = col.child(section("主题模式")).child(view().flex_row().gap(px(6.0)).flex_wrap().children(
-            ThemeMode::ALL
-                .into_iter()
-                .map(|m| {
-                    let sv = sv.clone();
-                    chip(m.label().to_string(), move || config.get().theme_mode == m, cols, move || {
-                        let mut cfg = config.get_untracked();
-                        cfg.theme_mode = m;
-                        sv(cfg);
-                    })
-                })
-                .collect::<Vec<_>>(),
+    let t = theme();
+    let auto_copy = signal(config.get().auto_copy_on_select);
+    let upd_mode = on_update.clone();
+    let upd_font_dec = on_update.clone();
+    let upd_font_inc = on_update.clone();
+    let upd_font_rst = on_update.clone();
+    let upd_scroll = on_update.clone();
+    let upd_copy = on_update.clone();
+
+    let mut mode_row = view().flex_row().flex_wrap().gap(px(6.0));
+    for (m, lbl) in [
+        (ThemeMode::SYSTEM, "跟随系统"),
+        (ThemeMode::AUTO, "按时间自动 (06:00-18:00)"),
+        (ThemeMode::LIGHT, "浅色"),
+        (ThemeMode::DARK, "深色"),
+    ] {
+        let u = upd_mode.clone();
+        mode_row = mode_row.child(ui_option(lbl, move || config.get().theme_mode == m, move || {
+            let mut next = config.get();
+            next.theme_mode = m;
+            u(next);
+        }));
+    }
+
+    let mut scroll_row = view().flex_row().flex_wrap().gap(px(6.0));
+    for lines in [1000i32, 5000, 10000, 50000] {
+        let u = upd_scroll.clone();
+        scroll_row = scroll_row.child(ui_option(
+            format!("{lines} 行"),
+            move || config.get().scrollback_lines == lines,
+            move || {
+                let mut next = config.get();
+                next.scrollback_lines = lines;
+                u(next);
+            },
         ));
-        let sv = save_config.clone();
-        col = col.child(section("Material You 种子色")).child(view().flex_row().gap(px(6.0)).children(
-            SeedPalette::ALL
-                .into_iter()
-                .map(|s| {
-                    let sv = sv.clone();
-                    chip(s.label().to_string(), move || config.get().seed_palette == s, cols, move || {
-                        let mut cfg = config.get_untracked();
-                        cfg.seed_palette = s;
-                        sv(cfg);
-                    })
-                })
-                .collect::<Vec<_>>(),
-        ));
-        let sv = save_config.clone();
-        let sv2 = save_config.clone();
-        let sv3 = save_config.clone();
-        col = col.child(section("终端字体")).child(
+    }
+
+    let body = view()
+        .flex_col()
+        .gap(px(14.0))
+        .child(view().flex_col().gap(px(6.0)).child(section_heading("外观模式")).child(mode_row))
+        .child(
             view()
-                .flex_row()
-                .items_center()
-                .gap(px(10.0))
-                .child(text("JetBrains Mono NL").text_size(px(14.0)).text_color(move || c(cols.get().on_surface)).flex_1())
-                .child(text("字号").text_size(px(14.0)).text_color(move || c(cols.get().on_surface_variant)))
-                .child(button("−", ButtonKind::Outlined, cols, move || {
-                    let mut cfg = config.get_untracked();
-                    cfg.font_size_sp = (cfg.font_size_sp - 1.0).max(8.0);
-                    sv(cfg);
+                .flex_col()
+                .gap(px(6.0))
+                .child(section_heading("终端字体"))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(text("JetBrains Mono NL").text_size(px(13.0)).text_color(t.foreground))
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(text("字号").text_size(px(12.0)).text_color(t.muted_foreground))
+                                .child(ui_button("-", ButtonVariant::Outline, move || {
+                                    let mut next = config.get();
+                                    next.font_size_sp = (next.font_size_sp - 1.0).max(8.0);
+                                    upd_font_dec(next);
+                                }))
+                                .child(
+                                    text(move || format!("{:.0}", config.get().font_size_sp))
+                                        .w(px(28.0))
+                                        .text_center()
+                                        .text_size(px(13.0))
+                                        .text_color(t.foreground),
+                                )
+                                .child(ui_button("+", ButtonVariant::Outline, move || {
+                                    let mut next = config.get();
+                                    next.font_size_sp = (next.font_size_sp + 1.0).min(32.0);
+                                    upd_font_inc(next);
+                                }))
+                                .child(ui_button("重置", ButtonVariant::Ghost, move || {
+                                    let mut next = config.get();
+                                    next.font_size_sp = 14.0;
+                                    upd_font_rst(next);
+                                })),
+                        ),
+                ),
+        )
+        .child(view().flex_col().gap(px(6.0)).child(section_heading("回滚缓冲行数")).child(scroll_row))
+        .child(
+            view()
+                .flex_col()
+                .gap(px(4.0))
+                .child(ui_switch(auto_copy, "划词自动复制", move |v| {
+                    let mut next = config.get();
+                    next.auto_copy_on_select = v;
+                    upd_copy(next);
                 }))
-                .child(text(format!("{:.0}", cfg.font_size_sp)).text_size(px(14.0)).w(px(28.0)).text_color(move || c(cols.get().on_surface)))
-                .child(button("+", ButtonKind::Outlined, cols, move || {
-                    let mut cfg = config.get_untracked();
-                    cfg.font_size_sp = (cfg.font_size_sp + 1.0).min(32.0);
-                    sv2(cfg);
-                }))
-                .child(button("重置", ButtonKind::Text, cols, move || {
-                    let mut cfg = config.get_untracked();
-                    cfg.font_size_sp = 14.0;
-                    sv3(cfg);
-                })),
+                .child(
+                    text("鼠标拖动、双击或三击选中终端文本时自动写入剪贴板")
+                        .text_size(px(11.5))
+                        .text_color(t.muted_foreground),
+                ),
         );
-        let sv = save_config.clone();
-        col = col.child(section("回滚缓冲行数")).child(view().flex_row().gap(px(6.0)).children(
-            [1000, 5000, 10000, 50000]
-                .into_iter()
-                .map(|n| {
-                    let sv = sv.clone();
-                    chip(format!("{n} 行"), move || config.get().scrollback_lines == n, cols, move || {
-                        let mut cfg = config.get_untracked();
-                        cfg.scrollback_lines = n;
-                        sv(cfg);
-                    })
-                })
-                .collect::<Vec<_>>(),
-        ));
-        let auto = signal(cfg.auto_copy_on_select);
-        let sv = save_config.clone();
-        col = col
-            .child(toggle("划词自动复制", auto, cols, move |v| {
-                let mut cfg = config.get_untracked();
-                cfg.auto_copy_on_select = v;
-                sv(cfg);
-            }))
-            .child(
-                text("鼠标拖动/双击/三击选中终端文本时自动写入剪贴板")
-                    .text_size(px(12.0))
-                    .text_color(move || c(cols.get().on_surface_variant)),
-            );
-        col
-    };
-    modal_backdrop(
-        view()
-            .flex_col()
-            .w(px(520.0))
-            .max_w_full()
-            .rounded(px(24.0))
-            .bg(move || c(cols.get().surface_container_high))
-            .p(px(24.0))
-            .gap(px(16.0))
-            .child(text("外观与终端设置").text_size(px(22.0)).font_weight(FontWeight::SEMIBOLD).text_color(move || c(cols.get().on_surface)))
-            .child(dynamic(body))
-            .child(view().flex_row().justify_end().child(button("完成", ButtonKind::Filled, cols, move || settings_open.set(false)))),
-    )
+
+    let d1 = on_dismiss.clone();
+    let footer = ui_button("完成", ButtonVariant::Primary, move || d1());
+
+    ui_dialog_backdrop(460.0, "外观与终端设置", on_dismiss, body, footer)
 }

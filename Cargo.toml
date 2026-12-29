@@ -1,6 +1,6 @@
 [package]
 name = "voiletxterm"
-version = "3.0.0"
+version = "3.1.0"
 edition = "2024"
 publish = false
 
@@ -25,6 +25,9 @@ nsh-platform-linux = { version = "=0.11.1", default-features = false, features =
 
 [target.'cfg(target_os = "windows")'.dependencies]
 nsh-platform-windows = { version = "=0.11.1", default-features = false, features = ["svg", "net"] }
+
+[target.'cfg(target_os = "windows")'.build-dependencies]
+winresource = "0.1"
 
 [profile.release]
 lto = "thin"

@@ -1,10 +1,12 @@
 # VoiletXterm
 
-基于 **Rust + Native Shell 0.11.1** 构建的原生跨平台终端工作台，界面为 Material 风格，支持 **SSH / Telnet / 串口** 连接。v3.0.0 起不再依赖 JVM、Kotlin 或 Compose。
+基于 **Rust + Native Shell 0.11.1** 构建的原生跨平台终端工作台，采用 Native Shell 原生桌面 UI 风格，支持 **SSH / Telnet / 串口** 连接。v3.0.0 起不再依赖 JVM、Kotlin 或 Compose。
+
+![VoiletXterm 3.1.0](docs/screenshot.png)
 
 ## 核心特性
 
-- **原生界面**：Rust 编写，UI 使用 Native Shell 0.11.1（Linux 上基于 GTK 4 渲染，Windows 上基于 Win32 / Direct2D / DirectWrite），不使用 WebView，也不依赖 WebKitGTK。支持 4 套种子色（紫罗兰 / 深海蓝 / 翡翠青 / 玫瑰金）与 4 种主题模式（跟随系统 / 按时间自动 / 浅色 / 深色），中文界面。
+- **原生界面**：Rust 编写，UI 基于 Native Shell 0.11.1（Linux 上基于 GTK 4 渲染，Windows 上基于 Win32 / Direct2D / DirectWrite），不使用 WebView，也不依赖 WebKitGTK。采用 `nsh-base` 控件与主题令牌，搭配 Lucide 线性图标（ISC 许可），支持 4 种外观模式（跟随系统 / 按时间自动 / 浅色 / 深色），中文界面。
 - **终端内核**：使用 `alacritty_terminal`，兼容 `xterm-256color` 与 `ncurses` 全屏应用（如 `nano`）、256 色与真彩色、备用屏、回滚、CJK 宽字符、鼠标报告、中键粘贴与选中自动复制。
 - **三种连接方式**：
   - **SSH**：在真实 PTY / ConPTY 上调用系统 `ssh`，兼容 `~/.ssh/config`、私钥、`ProxyJump` 与交互式认证，并可通过 `SSH_ASKPASS` 使用保存的密码。
@@ -15,7 +17,7 @@
 ## 系统要求
 
 - **Linux**：需要 **GTK 4.14 或更新版本**，即 Ubuntu 24.04+、Debian 13+、Fedora 40+。提供 x86_64 与 aarch64 的 `.deb` / `.rpm`。
-- **Windows**：Windows 10/11 x86_64，提供 NSIS 安装包与便携版 ZIP。
+- **Windows**：Windows 10/11 x86_64，提供 NSIS 安装包与便携版 ZIP（原生 Win32 凭据加密与时间接口，启动无命令行闪窗，可执行文件内嵌应用图标）。
 
 ## 命令行用法
 
@@ -37,8 +39,11 @@ voiletxterm --help                          # 查看帮助
 cargo test                                  # 运行全部测试（含真实 GNU nano 端到端测试）
 cargo build --release                       # 构建 target/release/voiletxterm
 ./packaging/stage-linux.sh build/stage      # 组装 Linux 安装目录
-./packaging/build-deb.sh build/stage 3.0.0 amd64 dist
-./packaging/build-rpm.sh build/stage 3.0.0 x86_64 dist
+./packaging/build-deb.sh build/stage 3.1.0 amd64 dist
+./packaging/build-rpm.sh build/stage 3.1.0 x86_64 dist
 ```
 
-![VoiletXterm 3.0.0](docs/screenshot.png)
+## 第三方许可
+
+- **JetBrains Mono NL**：SIL Open Font License 1.1（`resources/fonts/OFL.txt`）
+- **Lucide Icons**：ISC License（`resources/icons/LUCIDE_LICENSE.txt`）

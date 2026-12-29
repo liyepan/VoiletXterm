@@ -529,7 +529,7 @@ impl SerialTransport {
             .flow_control(flow)
             .timeout(Duration::from_millis(150))
             .open();
-        let mut port = match opened {
+        let port = match opened {
             Ok(port) => port,
             Err(e) => {
                 sink(TransportEvent::Disconnected(format!(

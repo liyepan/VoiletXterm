@@ -1,6 +1,6 @@
-//! SSH passwords, stored exactly like v2.x:
+//! SSH passwords, stored compatibly with v2.x / v3.0:
 //! - Linux: secret-tool (service com.linuxacme.voiletxterm), fallback 0600 AES-256-GCM vault.
-//! - Windows: per-session DPAPI files dpapi/<id>.bin (PowerShell ProtectedData), fallback vault.
+//! - Windows: native Win32 DPAPI (CryptProtectData / CryptUnprotectData) in dpapi/<id>.bin, fallback vault.
 //! - macOS: keychain via security, fallback vault.
 use std::collections::BTreeMap;
 use std::fs;
@@ -10,7 +10,6 @@ use std::process::{Command, Stdio};
 
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
-use base64::Engine;
 use sha2::{Digest, Sha256};
 
 use crate::storage::{home_dir, user_name};
@@ -97,36 +96,32 @@ impl CredentialStore {
         self.config_dir.join("dpapi").join(format!("{safe}.bin"))
     }
 
+    #[cfg(windows)]
     fn win_dpapi_store(&self, session_id: &str, password: &str) -> bool {
+        let Some(enc) = win_dpapi::protect(password.as_bytes()) else {
+            return false;
+        };
         let file = self.dpapi_file(session_id);
         let _ = fs::create_dir_all(file.parent().unwrap_or(Path::new(".")));
-        let b64 = base64::engine::general_purpose::STANDARD.encode(password.as_bytes());
-        let escaped = file.to_string_lossy().replace('\'', "''");
-        let script = format!(
-            "Add-Type -AssemblyName System.Security\n$bytes = [Convert]::FromBase64String([Console]::In.ReadToEnd().Trim())\n$enc = [Security.Cryptography.ProtectedData]::Protect($bytes, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)\n[IO.File]::WriteAllBytes('{escaped}', $enc)"
-        );
-        run_with_stdin("powershell", &["-NoProfile", "-NonInteractive", "-Command", &script], b64.as_bytes())
-            .map(|(ok, _)| ok)
-            .unwrap_or(false)
+        fs::write(&file, enc).is_ok()
     }
 
+    #[cfg(not(windows))]
+    fn win_dpapi_store(&self, _session_id: &str, _password: &str) -> bool {
+        false
+    }
+
+    #[cfg(windows)]
     fn win_dpapi_load(&self, session_id: &str) -> Option<String> {
         let file = self.dpapi_file(session_id);
-        if !file.exists() {
-            return None;
-        }
-        let escaped = file.to_string_lossy().replace('\'', "''");
-        let script = format!(
-            "Add-Type -AssemblyName System.Security\n$enc = [IO.File]::ReadAllBytes('{escaped}')\n$dec = [Security.Cryptography.ProtectedData]::Unprotect($enc, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)\n[Convert]::ToBase64String($dec)"
-        );
-        let Ok((ok, out)) = run_with_stdin("powershell", &["-NoProfile", "-NonInteractive", "-Command", &script], b"") else { return None };
-        let out = out.trim();
-        if ok && !out.is_empty() {
-            let bytes = base64::engine::general_purpose::STANDARD.decode(out).ok()?;
-            String::from_utf8(bytes).ok()
-        } else {
-            None
-        }
+        let enc = fs::read(&file).ok()?;
+        let dec = win_dpapi::unprotect(&enc)?;
+        String::from_utf8(dec).ok()
+    }
+
+    #[cfg(not(windows))]
+    fn win_dpapi_load(&self, _session_id: &str) -> Option<String> {
+        None
     }
 
     fn derive_key(&self) -> [u8; 32] {
@@ -144,62 +139,173 @@ impl CredentialStore {
         if raw.len() <= 12 {
             return BTreeMap::new();
         }
-        let cipher = Aes256Gcm::new((&self.derive_key()).into());
-        match cipher.decrypt(Nonce::from_slice(&raw[..12]), &raw[12..]) {
-            Ok(plain) => serde_json::from_slice(&plain).unwrap_or_default(),
-            Err(_) => BTreeMap::new(),
-        }
+        let key = self.derive_key();
+        let Ok(cipher) = Aes256Gcm::new_from_slice(&key) else { return BTreeMap::new() };
+        let nonce = Nonce::from_slice(&raw[..12]);
+        let Ok(plain) = cipher.decrypt(nonce, &raw[12..]) else { return BTreeMap::new() };
+        serde_json::from_slice(&plain).unwrap_or_default()
     }
 
     fn write_vault(&self, map: &BTreeMap<String, String>) {
         let _ = fs::create_dir_all(&self.config_dir);
-        let plain = serde_json::to_vec(map).unwrap_or_default();
+        let Ok(plain) = serde_json::to_vec(map) else { return };
+        let key = self.derive_key();
+        let Ok(cipher) = Aes256Gcm::new_from_slice(&key) else { return };
         let mut iv = [0u8; 12];
-        getrandom_bytes(&mut iv);
-        let cipher = Aes256Gcm::new((&self.derive_key()).into());
-        let Ok(enc) = cipher.encrypt(Nonce::from_slice(&iv), plain.as_slice()) else { return };
-        let mut out = iv.to_vec();
-        out.extend(enc);
-        let path = self.vault_file();
-        if fs::write(&path, out).is_ok() {
+        fill_random(&mut iv);
+        let Ok(ct) = cipher.encrypt(Nonce::from_slice(&iv), plain.as_slice()) else { return };
+        let mut out = Vec::with_capacity(12 + ct.len());
+        out.extend_from_slice(&iv);
+        out.extend_from_slice(&ct);
+        let target = self.vault_file();
+        let tmp = target.with_extension("dat.tmp");
+        if fs::write(&tmp, &out).is_ok() {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+                let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
             }
+            let _ = fs::rename(&tmp, &target);
         }
+    }
+}
+
+#[cfg(windows)]
+mod win_dpapi {
+    use std::ffi::c_void;
+    use std::ptr;
+
+    #[repr(C)]
+    struct DataBlob {
+        cb_data: u32,
+        pb_data: *mut u8,
+    }
+
+    const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x1;
+
+    #[link(name = "crypt32")]
+    unsafe extern "system" {
+        fn CryptProtectData(
+            p_data_in: *const DataBlob,
+            sz_data_descr: *const u16,
+            p_optional_entropy: *const DataBlob,
+            pv_reserved: *mut c_void,
+            p_prompt_struct: *const c_void,
+            dw_flags: u32,
+            p_data_out: *mut DataBlob,
+        ) -> i32;
+
+        fn CryptUnprotectData(
+            p_data_in: *const DataBlob,
+            ppsz_data_descr: *mut *mut u16,
+            p_optional_entropy: *const DataBlob,
+            pv_reserved: *mut c_void,
+            p_prompt_struct: *const c_void,
+            dw_flags: u32,
+            p_data_out: *mut DataBlob,
+        ) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LocalFree(h_mem: *mut c_void) -> *mut c_void;
+    }
+
+    pub fn protect(plain: &[u8]) -> Option<Vec<u8>> {
+        let in_blob = DataBlob {
+            cb_data: u32::try_from(plain.len()).ok()?,
+            pb_data: plain.as_ptr() as *mut u8,
+        };
+        let mut out_blob = DataBlob { cb_data: 0, pb_data: ptr::null_mut() };
+        let ok = unsafe {
+            CryptProtectData(
+                &in_blob,
+                ptr::null(),
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out_blob,
+            )
+        };
+        if ok == 0 || out_blob.pb_data.is_null() {
+            return None;
+        }
+        let slice = unsafe { std::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize) };
+        let res = slice.to_vec();
+        unsafe { LocalFree(out_blob.pb_data as *mut c_void) };
+        Some(res)
+    }
+
+    pub fn unprotect(enc: &[u8]) -> Option<Vec<u8>> {
+        let in_blob = DataBlob {
+            cb_data: u32::try_from(enc.len()).ok()?,
+            pb_data: enc.as_ptr() as *mut u8,
+        };
+        let mut out_blob = DataBlob { cb_data: 0, pb_data: ptr::null_mut() };
+        let ok = unsafe {
+            CryptUnprotectData(
+                &in_blob,
+                ptr::null_mut(),
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out_blob,
+            )
+        };
+        if ok == 0 || out_blob.pb_data.is_null() {
+            return None;
+        }
+        let slice = unsafe { std::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize) };
+        let res = slice.to_vec();
+        unsafe { LocalFree(out_blob.pb_data as *mut c_void) };
+        Some(res)
     }
 }
 
 fn absolute(p: &Path) -> PathBuf {
-    if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        std::env::current_dir().map(|c| c.join(p)).unwrap_or_else(|_| p.to_path_buf())
-    }
+    fs::canonicalize(p).unwrap_or_else(|_| {
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            std::env::current_dir().map(|d| d.join(p)).unwrap_or_else(|_| p.to_path_buf())
+        }
+    })
 }
 
-fn getrandom_bytes(buf: &mut [u8]) {
-    use std::io::Read;
-    if let Ok(mut f) = fs::File::open("/dev/urandom") {
-        if f.read_exact(buf).is_ok() {
-            return;
+fn fill_random(buf: &mut [u8]) {
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        if let Ok(mut f) = fs::File::open("/dev/urandom") {
+            if f.read_exact(buf).is_ok() {
+                return;
+            }
         }
     }
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let t = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
     let seed = format!("{t}-{}-{:p}", std::process::id(), buf.as_ptr());
     let h = Sha256::digest(seed.as_bytes());
     buf.copy_from_slice(&h[..buf.len()]);
 }
 
 fn run_with_stdin(program: &str, args: &[&str], stdin: &[u8]) -> std::io::Result<(bool, String)> {
-    let mut child = Command::new(program)
-        .args(args)
+    let mut cmd = Command::new(program);
+    cmd.args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd.spawn()?;
     if let Some(mut s) = child.stdin.take() {
         let _ = s.write_all(stdin);
     }

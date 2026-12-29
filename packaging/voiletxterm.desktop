@@ -2,7 +2,7 @@
 Type=Application
 Name=VoiletXterm
 GenericName=Terminal
-Comment=Native Shell Material SSH / Telnet / Serial Terminal Workspace
+Comment=Native Shell SSH / Telnet / Serial Terminal Workspace
 Exec=voiletxterm %F
 Icon=voiletxterm
 Terminal=false

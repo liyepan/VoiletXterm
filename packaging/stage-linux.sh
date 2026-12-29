@@ -16,6 +16,7 @@ strip --strip-unneeded "$stage/usr/bin/voiletxterm" 2>/dev/null || true
 install -m 0644 packaging/voiletxterm.desktop "$stage/usr/share/applications/voiletxterm.desktop"
 install -m 0644 packaging/voiletxterm.png "$stage/usr/share/icons/hicolor/256x256/apps/voiletxterm.png"
 install -m 0644 resources/fonts/OFL.txt "$stage/usr/share/doc/voiletxterm/OFL.txt"
+install -m 0644 resources/icons/LUCIDE_LICENSE.txt "$stage/usr/share/doc/voiletxterm/LUCIDE_LICENSE.txt"
 
 if ldd "$stage/usr/bin/voiletxterm" | grep -qi webkit; then
   echo "ERROR: binary links WebKitGTK" >&2

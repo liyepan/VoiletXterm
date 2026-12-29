@@ -20,7 +20,7 @@ cat > "$top/SPECS/voiletxterm.spec" <<EOF
 Name:           voiletxterm
 Version:        $version
 Release:        1
-Summary:        VoiletXterm - Native Shell Material SSH / Telnet / Serial Terminal
+Summary:        VoiletXterm - Native Shell SSH / Telnet / Serial Terminal
 License:        MIT
 URL:            https://git.linuxacme.com/liyepan/VoiletXterm
 BuildArch:      $arch
@@ -30,10 +30,10 @@ Recommends:     openssh-clients, mesa-libGL, libsecret
 
 %description
 A native cross-platform terminal workspace written in Rust on Native Shell 0.11.1
-with a Material-inspired UI. Terminal emulation is powered by alacritty_terminal.
-Supports SSH over a real PTY (system ssh), built-in Telnet, and serial ports,
-with the bundled JetBrains Mono NL font, multi-tab & split panes, and in-tab search.
-Requires GTK 4.14 or newer (Fedora 40+).
+with a restrained desktop UI and Lucide line icons. Terminal emulation is powered
+by alacritty_terminal. Supports SSH over a real PTY (system ssh), built-in Telnet,
+and serial ports, with the bundled JetBrains Mono NL font, multi-tab & split panes,
+and in-tab search. Requires GTK 4.14 or newer (Fedora 40+).
 
 %install
 rm -rf %{buildroot}
@@ -45,6 +45,7 @@ cp -a "$stage"/usr %{buildroot}/usr
 /usr/share/applications/voiletxterm.desktop
 /usr/share/icons/hicolor/256x256/apps/voiletxterm.png
 /usr/share/doc/voiletxterm/OFL.txt
+/usr/share/doc/voiletxterm/LUCIDE_LICENSE.txt
 
 %changelog
 EOF
