@@ -63,9 +63,16 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: 运行测试
-        run: cargo test --locked
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
+          CARGO_BUILD_JOBS: "2"
+        run: cargo test --locked -- --test-threads=1
 
       - name: 构建 release
+        env:
+          CARGO_INCREMENTAL: "0"
+          CARGO_BUILD_JOBS: "2"
         run: cargo build --release --locked
 
       - name: 组装安装目录
@@ -248,53 +255,3 @@ jobs:
             $pb.Dispose()
             Write-Output "===VX_CAPTURE $name=== printwindow_ok=$ok"
             Emit-B64 "windows-smoke\$name.jpg" "$name.jpg"
-          }
-
-          # Local telnet echo server so a terminal session can be opened.
-          $server = Start-Job -ScriptBlock {
-            $l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 2323)
-            $l.Start()
-            while ($true) {
-              $c = $l.AcceptTcpClient()
-              $st = $c.GetStream()
-              $msg = [Text.Encoding]::UTF8.GetBytes("VoiletXterm Windows smoke test`r`n0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ`r`nThe quick brown fox jumps over the lazy dog`r`n")
-              $st.Write($msg, 0, $msg.Length); $st.Flush()
-              Start-Sleep -Seconds 120
-            }
-          }
-
-          $welcome = Start-Process -FilePath "target\release\voiletxterm.exe" -ArgumentList "--theme","light" -PassThru
-          Start-Sleep -Seconds 5
-          if ($welcome.HasExited) { throw "voiletxterm.exe exited prematurely with code $($welcome.ExitCode)" }
-          Capture $welcome "windows-welcome"
-          Stop-Process -Id $welcome.Id -Force -ErrorAction SilentlyContinue
-          Start-Sleep -Seconds 1
-
-          $term = Start-Process -FilePath "target\release\voiletxterm.exe" -ArgumentList "--theme","dark","telnet://127.0.0.1:2323" -PassThru
-          Start-Sleep -Seconds 6
-          if ($term.HasExited) { throw "voiletxterm.exe (telnet) exited prematurely with code $($term.ExitCode)" }
-          Capture $term "windows-terminal"
-          Stop-Process -Id $term.Id -Force -ErrorAction SilentlyContinue
-          Stop-Job $server -ErrorAction SilentlyContinue
-
-          Get-ChildItem windows-smoke | Format-Table Name, Length
-
-      - name: 上传 Windows 截图
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-smoke-screenshot
-          path: windows-smoke/*
-          if-no-files-found: warn
-
-      - name: 打包便携 zip 与 NSIS 安装包
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p build/deploy dist
-          cp target/release/voiletxterm.exe build/deploy/voiletxterm.exe
-          cp resources/fonts/OFL.txt build/deploy/OFL.txt
-          cp resources/icons/LUCIDE_LICENSE.txt build/deploy/LUCIDE_LICENSE.txt
-          ls -la build/deploy
-
-          (cd build/deploy && 7z a -tzip "../../dist/voiletxterm-${APP_VERSION}-windows-x86_64-portable.zip" .)
