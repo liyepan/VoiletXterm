@@ -1,8 +1,7 @@
-//! Session transports: SSH (system ssh in a PTY/ConPTY), Telnet (TCP + RFC 854),
+//! Session transports: SSH (built-in russh client, see ssh.rs), Telnet (TCP + RFC 854),
 //! serial ports, and a local shell (used by tests and for local work).
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -38,11 +37,7 @@ pub fn start_transport(
     sink: EventSink,
 ) -> Arc<dyn Transport> {
     match profile.protocol {
-        Protocol::SSH => {
-            let t = Arc::new(PtyTransport::ssh(profile.clone(), credentials));
-            t.start(cols, rows, sink);
-            t
-        }
+        Protocol::SSH => crate::ssh::SshTransport::start(profile.clone(), credentials, cols, rows, sink),
         Protocol::TELNET => {
             let t = Arc::new(TelnetTransport::new(profile.clone()));
             t.start(cols, rows, sink);
@@ -79,41 +74,26 @@ pub fn default_shell() -> String {
 
 // ---------------------------------------------------------------- PTY
 
-enum PtyKind {
-    Ssh { profile: SessionProfile, credentials: CredentialStore },
-    Local { program: String, args: Vec<String> },
-}
-
 pub struct PtyTransport {
-    kind: PtyKind,
+    program: String,
+    args: Vec<String>,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     writer: Mutex<Option<Box<dyn Write + Send>>>,
     killer: Mutex<Option<Box<dyn ChildKiller + Send + Sync>>>,
     desired: Mutex<(u16, u16)>,
     closed: AtomicBool,
-    askpass_dir: Mutex<Option<PathBuf>>,
-    identity_copy: Mutex<Option<crate::identity::IdentityCopy>>,
 }
 
 impl PtyTransport {
-    fn ssh(profile: SessionProfile, credentials: CredentialStore) -> Self {
-        Self::new(PtyKind::Ssh { profile, credentials })
-    }
-
     fn local(program: String, args: Vec<String>) -> Self {
-        Self::new(PtyKind::Local { program, args })
-    }
-
-    fn new(kind: PtyKind) -> Self {
         Self {
-            kind,
+            program,
+            args,
             master: Mutex::new(None),
             writer: Mutex::new(None),
             killer: Mutex::new(None),
             desired: Mutex::new((80, 24)),
             closed: AtomicBool::new(false),
-            askpass_dir: Mutex::new(None),
-            identity_copy: Mutex::new(None),
         }
     }
 
@@ -126,85 +106,17 @@ impl PtyTransport {
             .ok();
     }
 
-    fn build_command(&self) -> Result<CommandBuilder, String> {
-        match &self.kind {
-            PtyKind::Local { program, args } => {
-                let mut cmd = CommandBuilder::new(program);
-                for a in args {
-                    cmd.arg(a);
-                }
-                cmd.cwd(home_dir());
-                Ok(cmd)
-            }
-            PtyKind::Ssh { profile, credentials } => {
-                let ssh_bin = if cfg!(windows) {
-                    let sys = PathBuf::from("C:\\Windows\\System32\\OpenSSH\\ssh.exe");
-                    if sys.exists() { sys.to_string_lossy().into_owned() } else { "ssh".into() }
-                } else {
-                    "ssh".to_string()
-                };
-                let mut cmd = CommandBuilder::new(ssh_bin);
-                if profile.port > 0 && profile.port != 22 {
-                    cmd.arg("-p");
-                    cmd.arg(profile.port.to_string());
-                }
-                if !profile.identity_file.trim().is_empty() {
-                    let original = PathBuf::from(expand_home(profile.identity_file.trim()));
-                    cmd.arg("-i");
-                    // Use a private copy so keys readable by other users still
-                    // work; fall back to the original if copying fails.
-                    match crate::identity::prepare(&original) {
-                        Ok(copy) => {
-                            cmd.arg(copy.path().as_os_str().to_owned());
-                            *self.identity_copy.lock().unwrap() = Some(copy);
-                        }
-                        Err(_) => {
-                            cmd.arg(original.as_os_str().to_owned());
-                        }
-                    }
-                }
-                for a in split_args(&profile.extra_ssh_args) {
-                    cmd.arg(a);
-                }
-                let host = profile.host.trim();
-                if host.is_empty() {
-                    return Err("未指定主机".into());
-                }
-                let target = if !profile.username.trim().is_empty() {
-                    format!("{}@{}", profile.username.trim(), host)
-                } else {
-                    host.to_string()
-                };
-                cmd.arg(target);
-                cmd.cwd(home_dir());
-
-                if profile.has_saved_password && credentials.load_password(&profile.id).is_some_and(|p| !p.is_empty()) {
-                    if let Ok(exe) = std::env::current_exe() {
-                        let dir = make_askpass_helper(&exe)?;
-                        let helper = dir.join(if cfg!(windows) { "askpass.cmd" } else { "askpass.sh" });
-                        cmd.env("SSH_ASKPASS", helper.to_string_lossy().into_owned());
-                        cmd.env("SSH_ASKPASS_REQUIRE", "force");
-                        cmd.env("VOILETXTERM_ASKPASS_SESSION_ID", profile.id.clone());
-                        if std::env::var_os("DISPLAY").is_none() {
-                            cmd.env("DISPLAY", ":0");
-                        }
-                        *self.askpass_dir.lock().unwrap() = Some(dir);
-                    }
-                }
-                Ok(cmd)
-            }
+    fn build_command(&self) -> CommandBuilder {
+        let mut cmd = CommandBuilder::new(&self.program);
+        for a in &self.args {
+            cmd.arg(a);
         }
+        cmd.cwd(home_dir());
+        cmd
     }
 
     fn run(&self, sink: EventSink) {
-        let mut cmd = match self.build_command() {
-            Ok(c) => c,
-            Err(e) => {
-                self.cleanup_askpass();
-                sink(TransportEvent::Disconnected(format!("SSH 启动失败: {e}")));
-                return;
-            }
-        };
+        let mut cmd = self.build_command();
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         if !cfg!(windows) && std::env::var_os("LANG").is_none() {
@@ -216,7 +128,6 @@ impl PtyTransport {
         let pair = match pty_system.openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }) {
             Ok(p) => p,
             Err(e) => {
-                self.cleanup_askpass();
                 sink(TransportEvent::Disconnected(format!("无法创建伪终端: {e}")));
                 return;
             }
@@ -224,7 +135,6 @@ impl PtyTransport {
         let mut child = match pair.slave.spawn_command(cmd) {
             Ok(c) => c,
             Err(e) => {
-                self.cleanup_askpass();
                 sink(TransportEvent::Disconnected(format!("启动失败: {e}")));
                 return;
             }
@@ -233,7 +143,6 @@ impl PtyTransport {
         let mut reader = match pair.master.try_clone_reader() {
             Ok(r) => r,
             Err(e) => {
-                self.cleanup_askpass();
                 sink(TransportEvent::Disconnected(format!("无法读取伪终端: {e}")));
                 return;
             }
@@ -268,23 +177,11 @@ impl PtyTransport {
             }
         }
         let status = child.wait().ok();
-        self.cleanup_askpass();
         if !self.closed.load(Ordering::SeqCst) {
             let code = status.map(|s| s.exit_code() as i64).unwrap_or(-1);
-            let what = match self.kind {
-                PtyKind::Ssh { .. } => "SSH 进程已退出",
-                PtyKind::Local { .. } => "进程已退出",
-            };
+            let what = "进程已退出";
             sink(TransportEvent::Disconnected(format!("{what} (code={code})")));
         }
-    }
-
-    fn cleanup_askpass(&self) {
-        if let Some(dir) = self.askpass_dir.lock().unwrap().take() {
-            let _ = std::fs::remove_dir_all(dir);
-        }
-        // Drops the private key copy, which deletes it.
-        drop(self.identity_copy.lock().unwrap().take());
     }
 }
 
@@ -311,37 +208,7 @@ impl Transport for PtyTransport {
         if let Some(k) = self.killer.lock().unwrap().as_mut() {
             let _ = k.kill();
         }
-        self.cleanup_askpass();
     }
-}
-
-/// Writes a helper script that re-invokes this binary with --askpass. The
-/// password itself is never written to disk: --askpass reads it from the
-/// credential store using VOILETXTERM_ASKPASS_SESSION_ID.
-fn make_askpass_helper(exe: &std::path::Path) -> Result<PathBuf, String> {
-    let dir = std::env::temp_dir().join(format!("voiletxterm-askpass-{}-{}", std::process::id(), crate::model::new_id()));
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-    }
-    if cfg!(windows) {
-        let script = dir.join("askpass.cmd");
-        let content = format!("@echo off\r\n\"{}\" --askpass %*\r\n", exe.display());
-        std::fs::write(&script, content).map_err(|e| e.to_string())?;
-    } else {
-        let script = dir.join("askpass.sh");
-        let escaped = exe.to_string_lossy().replace('\'', "'\\''");
-        let content = format!("#!/bin/sh\nexec '{escaped}' --askpass \"$@\"\n");
-        std::fs::write(&script, content).map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700));
-        }
-    }
-    Ok(dir)
 }
 
 pub fn expand_home(path: &str) -> String {

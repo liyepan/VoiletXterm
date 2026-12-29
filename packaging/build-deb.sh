@@ -25,11 +25,11 @@ Architecture: $arch
 Maintainer: liyepan <liyepan@linuxacme.com>
 Installed-Size: $installed_size
 Depends: libgtk-4-1 (>= 4.14), libc6, libfontconfig1, libfreetype6
-Recommends: openssh-client, libgl1, libsecret-tools
+Recommends: libgl1
 Description: VoiletXterm - Native Shell SSH / Telnet / Serial Terminal
  A native cross-platform terminal workspace written in Rust on Native Shell 0.11.1
  with a restrained desktop UI and Lucide line icons. Terminal emulation is powered
- by alacritty_terminal. Supports SSH over a real PTY (system ssh), built-in Telnet,
+ by alacritty_terminal. Includes a built-in pure-Rust SSH client, built-in Telnet,
  and serial ports, with the bundled JetBrains Mono NL font, multi-tab & split panes,
  and in-tab search. Requires GTK 4.14 or newer (Ubuntu 24.04+, Debian 13+).
 EOF

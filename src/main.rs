@@ -3,7 +3,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 use voiletxterm::cli::{CliAction, parse};
-use voiletxterm::credentials::CredentialStore;
 use voiletxterm::storage::ConfigStore;
 use voiletxterm::ui::app::{App, LaunchOptions, set_launch_options};
 
@@ -49,21 +48,7 @@ fn main() {
             print_line(&text, exit_code != 0);
             std::process::exit(exit_code);
         }
-        CliAction::AskPass => {
-            let session_id = std::env::var("VOILETXTERM_ASKPASS_SESSION_ID").unwrap_or_default();
-            if !session_id.trim().is_empty() {
-                let store = CredentialStore::new(ConfigStore::new().config_dir.clone());
-                if let Some(pwd) = store.load_password(session_id.trim()) {
-                    if !pwd.is_empty() {
-                        print_line(&pwd, false);
-                        std::process::exit(0);
-                    }
-                }
-            }
-            std::process::exit(1);
-        }
         CliAction::LaunchUi { theme_override, initial_sessions } => {
-            voiletxterm::identity::cleanup_stale();
             set_launch_options(LaunchOptions { theme_override, initial_sessions });
             launch();
         }

@@ -4,7 +4,6 @@ use crate::model::{AppConfig, Protocol, SessionProfile, ThemeMode, APP_NAME, VER
 #[derive(Debug, Clone, PartialEq)]
 pub enum CliAction {
     PrintAndExit { text: String, exit_code: i32 },
-    AskPass,
     LaunchUi { theme_override: Option<ThemeMode>, initial_sessions: Vec<SessionProfile> },
 }
 
@@ -35,7 +34,6 @@ pub fn parse(args: &[String]) -> CliAction {
     while i < args.len() {
         let arg = args[i].as_str();
         match arg {
-            "--askpass" => return CliAction::AskPass,
             "-v" | "--version" => return CliAction::PrintAndExit { text: format!("{APP_NAME} {VERSION}"), exit_code: 0 },
             "-h" | "--help" => return CliAction::PrintAndExit { text: help_text(), exit_code: 0 },
             "--theme" => {
@@ -178,8 +176,6 @@ mod tests {
     fn parses_options() {
         let a = parse(&["--version".into()]);
         assert!(matches!(a, CliAction::PrintAndExit { exit_code: 0, .. }));
-        let a = parse(&["--askpass".into()]);
-        assert_eq!(a, CliAction::AskPass);
         let a = parse(&["--theme".into(), "dark".into(), "root@h".into()]);
         match a {
             CliAction::LaunchUi { theme_override, initial_sessions } => {

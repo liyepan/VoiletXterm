@@ -1,5 +1,6 @@
 //! SSH passwords, stored compatibly with v2.x / v3.0:
-//! - Linux: secret-tool (service com.linuxacme.voiletxterm), fallback 0600 AES-256-GCM vault.
+//! - Linux: Secret Service over D-Bus in-process (secret-service crate, same attributes
+//!   service=com.linuxacme.voiletxterm / account=<id> that secret-tool used), fallback 0600 AES-256-GCM vault.
 //! - Windows: native Win32 DPAPI (CryptProtectData / CryptUnprotectData) in dpapi/<id>.bin, fallback vault.
 //! - macOS: keychain via security, fallback vault.
 use std::collections::BTreeMap;
@@ -66,11 +67,8 @@ impl CredentialStore {
 
     pub fn delete_password(&self, session_id: &str) {
         if cfg!(target_os = "linux") {
-            let _ = Command::new("secret-tool")
-                .args(["clear", "service", SERVICE_NAME, "account", session_id])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+            #[cfg(target_os = "linux")]
+            linux_secrets::delete(session_id);
         } else if cfg!(target_os = "macos") {
             let _ = Command::new("security")
                 .args(["delete-generic-password", "-s", SERVICE_NAME, "-a", session_id])
@@ -313,21 +311,107 @@ fn run_with_stdin(program: &str, args: &[&str], stdin: &[u8]) -> std::io::Result
     Ok((out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned()))
 }
 
+#[cfg(target_os = "linux")]
+mod linux_secrets {
+    use std::collections::HashMap;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use secret_service::blocking::SecretService;
+    use secret_service::EncryptionType;
+
+    use super::SERVICE_NAME;
+
+    /// Runs a Secret Service call on its own thread with a timeout, so a missing or
+    /// unresponsive keyring daemon never blocks the UI for long.
+    fn with_timeout<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none()
+            && !crate::storage::home_dir().join(".dbus").exists()
+        {
+            // zbus falls back to ~/.dbus/session-bus; without either there is no session bus.
+            let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
+            if !runtime.map(|d| d.join("bus").exists()).unwrap_or(false) {
+                return None;
+            }
+        }
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("voiletxterm-secrets".into())
+            .spawn(move || {
+                let _ = tx.send(f());
+            })
+            .ok()?;
+        rx.recv_timeout(Duration::from_secs(2)).ok()
+    }
+
+    fn attrs(session_id: &str) -> HashMap<&str, &str> {
+        HashMap::from([("service", SERVICE_NAME), ("account", session_id)])
+    }
+
+    pub fn store(session_id: &str, password: &str) -> bool {
+        let (id, pw) = (session_id.to_string(), password.to_string());
+        with_timeout(move || {
+            let ss = SecretService::connect(EncryptionType::Dh).ok()?;
+            let collection = ss.get_default_collection().ok()?;
+            collection.ensure_unlocked().ok()?;
+            let label = format!("VoiletXterm SSH ({id})");
+            collection
+                .create_item(&label, attrs(&id), pw.as_bytes(), true, "text/plain")
+                .ok()?;
+            Some(true)
+        })
+        .flatten()
+        .unwrap_or(false)
+    }
+
+    pub fn load(session_id: &str) -> Option<String> {
+        let id = session_id.to_string();
+        with_timeout(move || {
+            let ss = SecretService::connect(EncryptionType::Dh).ok()?;
+            let found = ss.search_items(attrs(&id)).ok()?;
+            for locked in &found.locked {
+                let _ = locked.unlock();
+            }
+            let item = found.unlocked.first().or_else(|| found.locked.first())?;
+            let secret = item.get_secret().ok()?;
+            String::from_utf8(secret).ok()
+        })
+        .flatten()
+    }
+
+    pub fn delete(session_id: &str) {
+        let id = session_id.to_string();
+        with_timeout(move || {
+            let ss = SecretService::connect(EncryptionType::Dh).ok()?;
+            let found = ss.search_items(attrs(&id)).ok()?;
+            for item in found.unlocked.iter().chain(found.locked.iter()) {
+                let _ = item.delete();
+            }
+            Some(())
+        });
+    }
+}
+
 fn linux_secret_store(session_id: &str, password: &str) -> bool {
-    run_with_stdin(
-        "secret-tool",
-        &["store", &format!("--label=VoiletXterm SSH ({session_id})"), "service", SERVICE_NAME, "account", session_id],
-        password.as_bytes(),
-    )
-    .map(|(ok, _)| ok)
-    .unwrap_or(false)
+    #[cfg(target_os = "linux")]
+    {
+        linux_secrets::store(session_id, password)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (session_id, password);
+        false
+    }
 }
 
 fn linux_secret_load(session_id: &str) -> Option<String> {
-    let Ok((ok, out)) = run_with_stdin("secret-tool", &["lookup", "service", SERVICE_NAME, "account", session_id], b"") else { return None };
-    if ok && !out.is_empty() {
-        Some(out.trim_end_matches(['\r', '\n']).to_string())
-    } else {
+    #[cfg(target_os = "linux")]
+    {
+        linux_secrets::load(session_id)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = session_id;
         None
     }
 }

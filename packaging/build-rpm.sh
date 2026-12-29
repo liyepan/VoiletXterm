@@ -26,12 +26,12 @@ URL:            https://git.linuxacme.com/liyepan/VoiletXterm
 BuildArch:      $arch
 AutoReqProv:    no
 Requires:       gtk4 >= 4.14, glibc, fontconfig, freetype
-Recommends:     openssh-clients, mesa-libGL, libsecret
+Recommends:     mesa-libGL
 
 %description
 A native cross-platform terminal workspace written in Rust on Native Shell 0.11.1
 with a restrained desktop UI and Lucide line icons. Terminal emulation is powered
-by alacritty_terminal. Supports SSH over a real PTY (system ssh), built-in Telnet,
+by alacritty_terminal. Includes a built-in pure-Rust SSH client, built-in Telnet,
 and serial ports, with the bundled JetBrains Mono NL font, multi-tab & split panes,
 and in-tab search. Requires GTK 4.14 or newer (Fedora 40+).
 
