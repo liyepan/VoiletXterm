@@ -1,4 +1,5 @@
 pub mod cli;
+pub mod identity;
 pub mod credentials;
 pub mod model;
 pub mod storage;

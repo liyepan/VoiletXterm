@@ -132,6 +132,13 @@ jobs:
       - name: 构建 release
         run: cargo build --release --locked
 
+      - name: 私钥权限修复验证（权限过宽的真实密钥）
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked --lib identity -- --nocapture 2>&1 | tee identity-test.log
+          grep -q "ssh_keygen_accepts_private_copy_of_open_key ... ok" identity-test.log
+
       - name: Windows 启动与图标渲染冒烟截图
         shell: pwsh
         run: |

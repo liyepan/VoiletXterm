@@ -1,4 +1,5 @@
 //! Session create/edit and Settings dialogs styled with NSH's native theme and components.
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use nsh_base::theme;
@@ -12,7 +13,7 @@ use crate::model::{
 use crate::transport::list_serial_ports;
 use crate::ui::components::{
     ButtonVariant, field_label, section_heading, ui_button, ui_button_with_icon, ui_dialog_backdrop,
-    ui_input, ui_option, ui_switch,
+    ui_input, ui_option, ui_row_icon_button, ui_switch,
 };
 use crate::ui::icons::Icon;
 
@@ -200,8 +201,8 @@ pub fn session_dialog(
                             view()
                                 .flex_col()
                                 .gap(px(4.0))
-                                .child(field_label("私钥路径（可选，如 ~/.ssh/id_ed25519）"))
-                                .child(ui_input(identity, "~/.ssh/id_ed25519", false)),
+                                .child(field_label("私钥文件（可选）"))
+                                .child(identity_picker(identity)),
                         )
                         .child(
                             view()
@@ -437,4 +438,96 @@ pub fn settings_dialog(
     let footer = ui_button("完成", ButtonVariant::Primary, move || d1());
 
     ui_dialog_backdrop(460.0, "外观与终端设置", on_dismiss, body, footer)
+}
+
+/// Folder the key chooser starts in: the folder of the currently chosen key,
+/// else `~/.ssh` when it exists, else the home folder.
+fn identity_start_dir(current: &str) -> Option<PathBuf> {
+    let current = current.trim();
+    if !current.is_empty() {
+        let p = PathBuf::from(crate::transport::expand_home(current));
+        if let Some(parent) = p.parent() {
+            if parent.is_dir() {
+                return Some(parent.to_path_buf());
+            }
+        }
+    }
+    let home = crate::storage::home_dir();
+    let ssh = home.join(".ssh");
+    if ssh.is_dir() {
+        Some(ssh)
+    } else if home.is_dir() {
+        Some(home)
+    } else {
+        None
+    }
+}
+
+/// Read-only display of the chosen SSH private key, with a native file
+/// chooser (NSH `file_dialog()`) and a clear button. No extension filter, so
+/// extensionless keys such as `id_ed25519` stay visible.
+fn identity_picker(identity: Signal<String>) -> impl IntoElement {
+    let t = theme();
+    let choose = move || {
+        spawn(async move {
+            let mut dlg = file_dialog().title("选择 SSH 私钥").button_label("选择");
+            if let Some(dir) = identity_start_dir(&identity.get_untracked()) {
+                dlg = dlg.directory(dir);
+            }
+            // Cancelled (None) or failed: keep the current value.
+            if let Ok(Some(path)) = dlg.open_file().await {
+                identity.set(path.to_string_lossy().into_owned());
+            }
+        });
+    };
+    view()
+        .flex_row()
+        .gap(px(8.0))
+        .items_center()
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .h(px(32.0))
+                .px(px(10.0))
+                .rounded(crate::ui::components::radius_control())
+                .border(px(1.0))
+                .border_color(t.input)
+                .bg(t.muted)
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .cursor_pointer()
+                .on_press(move |_: &PressEvent| choose())
+                .child(dynamic(move || {
+                    let v = identity.get();
+                    let empty = v.trim().is_empty();
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .child(crate::ui::icons::lucide(
+                            Icon::FolderOpen,
+                            14.0,
+                            if empty { t.muted_foreground } else { t.foreground },
+                        ))
+                        .child(
+                            text(if empty { "未选择私钥文件".to_string() } else { v })
+                                .text_size(px(13.0))
+                                .truncate()
+                                .text_color(if empty { t.muted_foreground } else { t.foreground }),
+                        )
+                        .into_element()
+                })),
+        )
+        .child(ui_button_with_icon(Icon::FolderOpen, "选择文件…", ButtonVariant::Outline, choose))
+        .child(dynamic(move || {
+            if identity.get().trim().is_empty() {
+                view().into_element()
+            } else {
+                ui_row_icon_button(Icon::X, "清除私钥", false, move || identity.set(String::new())).into_element()
+            }
+        }))
 }

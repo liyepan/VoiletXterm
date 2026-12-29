@@ -1,4 +1,4 @@
-# 技术栈：VoiletXterm 3.1.0
+# 技术栈：VoiletXterm 3.1.1
 
 - 状态：已采纳（2026-12），取代 2.x 的 Kotlin + Compose Multiplatform 实现
 
@@ -15,6 +15,7 @@
 | Telnet | 自研 IAC / NAWS 协商 |
 | 串口 | `serialport` 4.x |
 | 配置与凭据 | JSON 配置（向后兼容旧版 `seedPalette` 字段）；Linux 优先 `secret-tool`，Windows 直接调用 Win32 `CryptProtectData` / `CryptUnprotectData`（无子进程闪窗） |
+| SSH 私钥 | 会话对话框用 NSH `file_dialog()` 选择文件；连接时复制到 `<配置目录>/keys/vxkey-<pid>-…/`（Unix 0700/0600，Windows 用 `SetNamedSecurityInfoW` 设置仅当前用户的受保护 DACL），以副本调用 `ssh -i`，会话结束删除，启动时清理崩溃残留；保存的会话仍记录原始路径 |
 | 字体 | 内置 JetBrains Mono NL（SIL OFL） |
 
 ## 平台与依赖

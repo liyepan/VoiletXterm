@@ -63,6 +63,7 @@ fn main() {
             std::process::exit(1);
         }
         CliAction::LaunchUi { theme_override, initial_sessions } => {
+            voiletxterm::identity::cleanup_stale();
             set_launch_options(LaunchOptions { theme_override, initial_sessions });
             launch();
         }

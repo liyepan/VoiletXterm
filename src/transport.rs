@@ -92,6 +92,7 @@ pub struct PtyTransport {
     desired: Mutex<(u16, u16)>,
     closed: AtomicBool,
     askpass_dir: Mutex<Option<PathBuf>>,
+    identity_copy: Mutex<Option<crate::identity::IdentityCopy>>,
 }
 
 impl PtyTransport {
@@ -112,6 +113,7 @@ impl PtyTransport {
             desired: Mutex::new((80, 24)),
             closed: AtomicBool::new(false),
             askpass_dir: Mutex::new(None),
+            identity_copy: Mutex::new(None),
         }
     }
 
@@ -147,8 +149,19 @@ impl PtyTransport {
                     cmd.arg(profile.port.to_string());
                 }
                 if !profile.identity_file.trim().is_empty() {
+                    let original = PathBuf::from(expand_home(profile.identity_file.trim()));
                     cmd.arg("-i");
-                    cmd.arg(expand_home(profile.identity_file.trim()));
+                    // Use a private copy so keys readable by other users still
+                    // work; fall back to the original if copying fails.
+                    match crate::identity::prepare(&original) {
+                        Ok(copy) => {
+                            cmd.arg(copy.path().as_os_str().to_owned());
+                            *self.identity_copy.lock().unwrap() = Some(copy);
+                        }
+                        Err(_) => {
+                            cmd.arg(original.as_os_str().to_owned());
+                        }
+                    }
                 }
                 for a in split_args(&profile.extra_ssh_args) {
                     cmd.arg(a);
@@ -187,6 +200,7 @@ impl PtyTransport {
         let mut cmd = match self.build_command() {
             Ok(c) => c,
             Err(e) => {
+                self.cleanup_askpass();
                 sink(TransportEvent::Disconnected(format!("SSH 启动失败: {e}")));
                 return;
             }
@@ -219,6 +233,7 @@ impl PtyTransport {
         let mut reader = match pair.master.try_clone_reader() {
             Ok(r) => r,
             Err(e) => {
+                self.cleanup_askpass();
                 sink(TransportEvent::Disconnected(format!("无法读取伪终端: {e}")));
                 return;
             }
@@ -268,6 +283,8 @@ impl PtyTransport {
         if let Some(dir) = self.askpass_dir.lock().unwrap().take() {
             let _ = std::fs::remove_dir_all(dir);
         }
+        // Drops the private key copy, which deletes it.
+        drop(self.identity_copy.lock().unwrap().take());
     }
 }
 

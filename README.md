@@ -2,14 +2,14 @@
 
 基于 **Rust + Native Shell 0.11.1** 构建的原生跨平台终端工作台，采用 Native Shell 原生桌面 UI 风格，支持 **SSH / Telnet / 串口** 连接。v3.0.0 起不再依赖 JVM、Kotlin 或 Compose。
 
-![VoiletXterm 3.1.0](docs/screenshot.png)
+![VoiletXterm 3.1.1](docs/screenshot.png)
 
 ## 核心特性
 
 - **原生界面**：Rust 编写，UI 基于 Native Shell 0.11.1（Linux 上基于 GTK 4 渲染，Windows 上基于 Win32 / Direct2D / DirectWrite），不使用 WebView，也不依赖 WebKitGTK。采用 `nsh-base` 控件与主题令牌，搭配 Lucide 线性图标（ISC 许可），支持 4 种外观模式（跟随系统 / 按时间自动 / 浅色 / 深色），中文界面。
 - **终端内核**：使用 `alacritty_terminal`，兼容 `xterm-256color` 与 `ncurses` 全屏应用（如 `nano`）、256 色与真彩色、备用屏、回滚、CJK 宽字符、鼠标报告、中键粘贴与选中自动复制。
 - **三种连接方式**：
-  - **SSH**：在真实 PTY / ConPTY 上调用系统 `ssh`，兼容 `~/.ssh/config`、私钥、`ProxyJump` 与交互式认证，并可通过 `SSH_ASKPASS` 使用保存的密码。
+  - **SSH**：在真实 PTY / ConPTY 上调用系统 `ssh`，兼容 `~/.ssh/config`、私钥、`ProxyJump` 与交互式认证，并可通过 `SSH_ASKPASS` 使用保存的密码。私钥通过文件选择框选取；若私钥文件权限过宽（Windows 上其他用户可读，或 Linux 上不是 0600），连接时会在应用私有目录中生成一份仅当前用户可访问的副本交给 `ssh -i`，会话结束后删除，原文件不会被修改。
   - **Telnet**：内置 IAC 协商与 NAWS 窗口尺寸同步。
   - **串口**：扫描串口，配置波特率、数据位、校验、停止位、流控与本地回显。
 - **效率功能**：多标签、左右分屏（`Ctrl+Shift+D`）、标签内搜索（`Ctrl+Shift+F`）、复制 / 粘贴按钮（`Ctrl+Shift+C/V`）、内置 `JetBrains Mono NL` 字体与 `Ctrl+滚轮` / `Ctrl+=/-/0` 缩放、可折叠的左侧会话管理栏。
@@ -39,8 +39,8 @@ voiletxterm --help                          # 查看帮助
 cargo test                                  # 运行全部测试（含真实 GNU nano 端到端测试）
 cargo build --release                       # 构建 target/release/voiletxterm
 ./packaging/stage-linux.sh build/stage      # 组装 Linux 安装目录
-./packaging/build-deb.sh build/stage 3.1.0 amd64 dist
-./packaging/build-rpm.sh build/stage 3.1.0 x86_64 dist
+./packaging/build-deb.sh build/stage 3.1.1 amd64 dist
+./packaging/build-rpm.sh build/stage 3.1.1 x86_64 dist
 ```
 
 ## 第三方许可
