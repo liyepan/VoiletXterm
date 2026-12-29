@@ -135,28 +135,149 @@ jobs:
       - name: Windows 启动与图标渲染冒烟截图
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Continue"
           New-Item -ItemType Directory -Force -Path windows-smoke | Out-Null
-          $proc = Start-Process -FilePath "target\release\voiletxterm.exe" -PassThru
-          Start-Sleep -Seconds 4
-          if ($proc.HasExited) {
-            throw "voiletxterm.exe exited prematurely with code $($proc.ExitCode)"
-          }
           Add-Type -AssemblyName System.Windows.Forms
           Add-Type -AssemblyName System.Drawing
-          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
-          $gfx = [System.Drawing.Graphics]::FromImage($bmp)
-          $gfx.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
-          $bmp.Save("windows-smoke\voiletxterm-windows.png", [System.Drawing.Imaging.ImageFormat]::Png)
-          $gfx.Dispose()
-          $bmp.Dispose()
-          Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+          Add-Type @"
+          using System;
+          using System.Runtime.InteropServices;
+          using System.Text;
+          public class VxWin {
+            public delegate bool EnumProc(IntPtr h, IntPtr l);
+            [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
+            [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+            [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+            [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+            [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+            [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
+            [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+            [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr LoadLibraryEx(string f, IntPtr h, uint flags);
+            [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindResource(IntPtr h, IntPtr name, IntPtr type);
+            [DllImport("kernel32.dll")] public static extern uint SizeofResource(IntPtr h, IntPtr res);
+            [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+          }
+          "@
+
+          # --- Embedded exe icon (resource ID 1, RT_GROUP_ICON = 14 / RT_ICON = 3) ---
+          $exe = (Resolve-Path "target\release\voiletxterm.exe").Path
+          $mod = [VxWin]::LoadLibraryEx($exe, [IntPtr]::Zero, 2)
+          $grp = [VxWin]::FindResource($mod, [IntPtr]1, [IntPtr]14)
+          $ico = [VxWin]::FindResource($mod, [IntPtr]1, [IntPtr]3)
+          Write-Output "===VX_EXE_ICON=== module=$mod group_icon_id1=$grp icon_id1=$ico group_size=$([VxWin]::SizeofResource($mod, $grp))"
+          try {
+            $ai = [System.Drawing.Icon]::ExtractAssociatedIcon($exe)
+            $ib = New-Object System.Drawing.Bitmap($ai.ToBitmap())
+            $cols = @{}
+            for ($x = 0; $x -lt $ib.Width; $x += 2) { for ($y = 0; $y -lt $ib.Height; $y += 2) { $c = $ib.GetPixel($x, $y); $cols["$($c.A),$($c.R),$($c.G),$($c.B)"] = 1 } }
+            Write-Output "===VX_EXE_ICON=== ExtractAssociatedIcon $($ib.Width)x$($ib.Height) distinct_colors=$($cols.Count)"
+          } catch { Write-Output "===VX_EXE_ICON=== ExtractAssociatedIcon failed: $_" }
+
+          function Find-AppWindow([int]$procId) {
+            $found = [IntPtr]::Zero
+            $cb = [VxWin+EnumProc]{
+              param($h, $l)
+              $p = 0
+              [void][VxWin]::GetWindowThreadProcessId($h, [ref]$p)
+              if ($p -eq $procId -and [VxWin]::IsWindowVisible($h)) {
+                $r = New-Object VxWin+RECT
+                [void][VxWin]::GetWindowRect($h, [ref]$r)
+                if (($r.R - $r.L) -gt 200 -and ($r.B - $r.T) -gt 150) { $script:found = $h; return $false }
+              }
+              return $true
+            }
+            $script:found = [IntPtr]::Zero
+            [void][VxWin]::EnumWindows($cb, [IntPtr]::Zero)
+            return $script:found
+          }
+
+          function Save-Jpeg($bmp, $path) {
+            $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq "image/jpeg" }
+            $ep = New-Object System.Drawing.Imaging.EncoderParameters(1)
+            $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]88)
+            $bmp.Save($path, $codec, $ep)
+          }
+
+          function Emit-B64($path, $name) {
+            $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($path))
+            Write-Output "===VX_IMG_BEGIN $name bytes=$((Get-Item $path).Length) b64len=$($b64.Length)==="
+            for ($i = 0; $i -lt $b64.Length; $i += 200) {
+              Write-Output $b64.Substring($i, [Math]::Min(200, $b64.Length - $i))
+            }
+            Write-Output "===VX_IMG_END $name==="
+          }
+
+          function Capture($proc, $name) {
+            $h = [IntPtr]::Zero
+            for ($k = 0; $k -lt 20 -and $h -eq [IntPtr]::Zero; $k++) { $h = Find-AppWindow $proc.Id; if ($h -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 500 } }
+            if ($h -eq [IntPtr]::Zero) { Write-Output "===VX_CAPTURE $name=== no window found for pid $($proc.Id)"; return }
+            [void][VxWin]::ShowWindow($h, 9)
+            [void][VxWin]::SetWindowPos($h, [IntPtr](-1), 0, 0, 0, 0, 0x0001 -bor 0x0002 -bor 0x0040)
+            [void][VxWin]::SetForegroundWindow($h)
+            Start-Sleep -Seconds 3
+            $r = New-Object VxWin+RECT
+            [void][VxWin]::GetWindowRect($h, [ref]$r)
+            $w = $r.R - $r.L; $hh = $r.B - $r.T
+            $sb = New-Object System.Text.StringBuilder 256
+            [void][VxWin]::GetWindowText($h, $sb, 256)
+            Write-Output "===VX_CAPTURE $name=== hwnd=$h title='$($sb.ToString())' rect=$($r.L),$($r.T),$($r.R),$($r.B)"
+            # 1) screen copy of the window rect
+            $bmp = New-Object System.Drawing.Bitmap($w, $hh)
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($r.L, $r.T, 0, 0, (New-Object System.Drawing.Size($w, $hh)))
+            $g.Dispose()
+            Save-Jpeg $bmp "windows-smoke\$name.jpg"
+            $bmp.Dispose()
+            # 2) PrintWindow fallback (PW_RENDERFULLCONTENT = 2)
+            $pb = New-Object System.Drawing.Bitmap($w, $hh)
+            $pg = [System.Drawing.Graphics]::FromImage($pb)
+            $hdc = $pg.GetHdc()
+            $ok = [VxWin]::PrintWindow($h, $hdc, 2)
+            $pg.ReleaseHdc($hdc)
+            $pg.Dispose()
+            Save-Jpeg $pb "windows-smoke\$name-printwindow.jpg"
+            $pb.Dispose()
+            Write-Output "===VX_CAPTURE $name=== printwindow_ok=$ok"
+            Emit-B64 "windows-smoke\$name.jpg" "$name.jpg"
+          }
+
+          # Local telnet echo server so a terminal session can be opened.
+          $server = Start-Job -ScriptBlock {
+            $l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 2323)
+            $l.Start()
+            while ($true) {
+              $c = $l.AcceptTcpClient()
+              $st = $c.GetStream()
+              $msg = [Text.Encoding]::UTF8.GetBytes("VoiletXterm Windows smoke test`r`n0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ`r`nThe quick brown fox jumps over the lazy dog`r`n")
+              $st.Write($msg, 0, $msg.Length); $st.Flush()
+              Start-Sleep -Seconds 120
+            }
+          }
+
+          $welcome = Start-Process -FilePath "target\release\voiletxterm.exe" -ArgumentList "--theme","light" -PassThru
+          Start-Sleep -Seconds 5
+          if ($welcome.HasExited) { throw "voiletxterm.exe exited prematurely with code $($welcome.ExitCode)" }
+          Capture $welcome "windows-welcome"
+          Stop-Process -Id $welcome.Id -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 1
+
+          $term = Start-Process -FilePath "target\release\voiletxterm.exe" -ArgumentList "--theme","dark","telnet://127.0.0.1:2323" -PassThru
+          Start-Sleep -Seconds 6
+          if ($term.HasExited) { throw "voiletxterm.exe (telnet) exited prematurely with code $($term.ExitCode)" }
+          Capture $term "windows-terminal"
+          Stop-Process -Id $term.Id -Force -ErrorAction SilentlyContinue
+          Stop-Job $server -ErrorAction SilentlyContinue
+
+          Get-ChildItem windows-smoke | Format-Table Name, Length
 
       - name: 上传 Windows 截图
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: windows-smoke-screenshot
-          path: windows-smoke/voiletxterm-windows.png
+          path: windows-smoke/*
           if-no-files-found: warn
 
       - name: 打包便携 zip 与 NSIS 安装包
