@@ -117,6 +117,17 @@ function Click-Next($h) {
   [void][VxInstaller]::PostMessage($h, 0x0111, [IntPtr]1, $b)
 }
 
+function Get-Uninstaller {
+  # NSIS is a 32-bit executable, so its registry entries are usually redirected.
+  foreach ($key in @("HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\VoiletXterm", "HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\VoiletXterm")) {
+    $value = (Get-ItemProperty $key -ErrorAction SilentlyContinue).UninstallString
+    if ($value) { return $value.Trim([char]34) }
+  }
+  $fallback = Join-Path (Join-Path $env:ProgramFiles "VoiletXterm") "uninstall.exe"
+  if (Test-Path $fallback) { return $fallback }
+  return $null
+}
+
 $proc = $null
 $un = $null
 $uninst = $null
@@ -151,7 +162,7 @@ try {
   }
   Write-Output "OK: installer finish checkbox displays $expected"
 
-  $uninst = (Get-ItemProperty "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\VoiletXterm" -ErrorAction SilentlyContinue).UninstallString
+  $uninst = Get-Uninstaller
   Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
   $proc = $null
 
@@ -182,7 +193,7 @@ finally {
     Stop-Process -Id $owner -Force -ErrorAction SilentlyContinue
   }
   if (-not $uninst) {
-    $uninst = (Get-ItemProperty "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\VoiletXterm" -ErrorAction SilentlyContinue).UninstallString
+    $uninst = Get-Uninstaller
     if ($uninst) { $uninst = $uninst.Trim('"') }
   }
   if ($uninst -and (Test-Path $uninst)) {
