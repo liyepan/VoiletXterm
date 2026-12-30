@@ -1,4 +1,4 @@
-# 技术栈：VoiletXterm 3.2.2
+# 技术栈：VoiletXterm 3.2.3
 
 - 状态：已采纳（2026-12），取代 2.x 的 Kotlin + Compose Multiplatform 实现
 

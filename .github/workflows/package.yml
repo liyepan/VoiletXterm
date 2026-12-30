@@ -144,7 +144,7 @@ jobs:
         run: |
           set -o pipefail
           cargo test --locked --test ssh_builtin -- --nocapture --test-threads=1 2>&1 | tee ssh-test.log
-          grep -q "test result: ok. 6 passed" ssh-test.log
+          grep -q "test result: ok. 7 passed" ssh-test.log
 
       - name: Windows 启动与图标渲染冒烟截图
         shell: pwsh
@@ -257,17 +257,32 @@ jobs:
             Emit-B64 "windows-smoke\$name.jpg" "$name.jpg"
           }
 
-          # Local telnet echo server so a terminal session can be opened.
-          $server = Start-Job -ScriptBlock {
+          # Local telnet echo server so a terminal session can be opened and keystrokes recorded.
+          $recvFile = Join-Path (Get-Location) "windows-smoke\telnet-received.bin"
+          if (Test-Path $recvFile) { Remove-Item $recvFile -Force }
+          $server = Start-Job -ArgumentList $recvFile -ScriptBlock {
+            param($outPath)
             $l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 2323)
             $l.Start()
-            while ($true) {
-              $c = $l.AcceptTcpClient()
-              $st = $c.GetStream()
-              $msg = [Text.Encoding]::UTF8.GetBytes("VoiletXterm Windows smoke test`r`n0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ`r`nThe quick brown fox jumps over the lazy dog`r`n")
-              $st.Write($msg, 0, $msg.Length); $st.Flush()
-              Start-Sleep -Seconds 120
+            $c = $l.AcceptTcpClient()
+            $st = $c.GetStream()
+            $st.ReadTimeout = 500
+            $msg = [Text.Encoding]::UTF8.GetBytes("VoiletXterm Windows smoke test`r`n0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ`r`nThe quick brown fox jumps over the lazy dog`r`n")
+            $st.Write($msg, 0, $msg.Length); $st.Flush()
+            $buf = New-Object byte[] 4096
+            $all = New-Object System.Collections.Generic.List[byte]
+            $deadline = (Get-Date).AddSeconds(30)
+            while ((Get-Date) -lt $deadline -and $c.Connected) {
+              try {
+                $n = $st.Read($buf, 0, $buf.Length)
+                if ($n -le 0) { break }
+                for ($i = 0; $i -lt $n; $i++) { $all.Add($buf[$i]) }
+                [IO.File]::WriteAllBytes($outPath, $all.ToArray())
+              } catch [System.IO.IOException] {
+                # read timeout, keep polling until client disconnects or deadline
+              }
             }
+            $c.Close(); $l.Stop()
           }
 
           $welcome = Start-Process -FilePath "target\release\voiletxterm.exe" -ArgumentList "--theme","light" -PassThru
@@ -281,8 +296,59 @@ jobs:
           Start-Sleep -Seconds 6
           if ($term.HasExited) { throw "voiletxterm.exe (telnet) exited prematurely with code $($term.ExitCode)" }
           Capture $term "windows-terminal"
+
+          # Send real Windows keystrokes (including typos + backspaces + Enter + Home + single char)
+          # and verify the remote side receives exact bytes once with zero history replay.
+          $th = Find-AppWindow $term.Id
+          if ($th -ne [IntPtr]::Zero) {
+            [void][VxWin]::SetForegroundWindow($th)
+            Start-Sleep -Milliseconds 400
+            [System.Windows.Forms.SendKeys]::SendWait("sudo andf")
+            Start-Sleep -Milliseconds 150
+            [System.Windows.Forms.SendKeys]::SendWait("{BACKSPACE}{BACKSPACE}{BACKSPACE}{BACKSPACE}")
+            Start-Sleep -Milliseconds 150
+            [System.Windows.Forms.SendKeys]::SendWait("dnf{ENTER}")
+            Start-Sleep -Milliseconds 150
+            [System.Windows.Forms.SendKeys]::SendWait("clear{ENTER}")
+            Start-Sleep -Milliseconds 150
+            [System.Windows.Forms.SendKeys]::SendWait("{HOME}x")
+            Start-Sleep -Seconds 2
+          }
+
           Stop-Process -Id $term.Id -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Milliseconds 500
           Stop-Job $server -ErrorAction SilentlyContinue
+
+          if (-not (Test-Path $recvFile)) {
+            Write-Error "Windows keystroke check failed: telnet-received.bin not created"
+            exit 1
+          }
+          $raw = [IO.File]::ReadAllBytes($recvFile)
+          # Strip Telnet IAC sequences (FF FA ... FF F0, or FF xx yy)
+          $clean = New-Object System.Collections.Generic.List[byte]
+          for ($i = 0; $i -lt $raw.Length; $i++) {
+            if ($raw[$i] -eq 0xFF -and ($i + 1) -lt $raw.Length) {
+              if ($raw[$i + 1] -eq 0xFA) {
+                $i += 2
+                while ($i + 1 -lt $raw.Length -and -not ($raw[$i] -eq 0xFF -and $raw[$i + 1] -eq 0xF0)) { $i++ }
+                $i++
+              } elseif ($raw[$i + 1] -eq 0xFF) {
+                $clean.Add(0xFF); $i++
+              } else {
+                $i += 2
+              }
+            } else {
+              $clean.Add($raw[$i])
+            }
+          }
+          $gotHex = ($clean | ForEach-Object { $_.ToString("x2") }) -join ""
+          $expectedHex = "7375646f20616e64667f7f7f7f646e660d636c6561720d1b5b4878"
+          Write-Output "===VX_WIN_KEYSTROKE_CHECK=== got=$gotHex expected=$expectedHex"
+          if ($gotHex -ne $expectedHex) {
+            Write-Error "Windows keystroke check mismatch! got=$gotHex expected=$expectedHex"
+            exit 1
+          }
+          Write-Output "OK: Windows real keystrokes received byte-for-byte with zero replay"
 
           Get-ChildItem windows-smoke | Format-Table Name, Length
 

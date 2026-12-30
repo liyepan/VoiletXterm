@@ -1,6 +1,6 @@
-//! Custom terminal view: draws the alacritty grid on an NSH canvas, takes
-//! typing and IME through a hidden NSH input (as nsh-base's Terminal does),
-//! and binds non-text keys while that input has focus.
+//! Custom terminal view: draws the alacritty grid on an NSH canvas, receives
+//! direct typing and IME commits via NSH's focusable `on_text_input` (with no
+//! accumulated input buffer), and binds non-text keys while focused.
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use nsh_core::canvas::CanvasTextBaseline;
 use nsh_core::prelude::*;
-use nsh_base::input;
 
 use crate::controller::{MouseButton, PaneController};
 use crate::term::{CursorKind, Mods};
@@ -44,47 +43,6 @@ pub struct TerminalViewProps {
     pub on_auto_copy: CopyHandler,
     /// Revision signal bumped by a poll timer so the canvas redraws.
     pub tick: Signal<u64>,
-}
-
-/// Tracks the hidden input's text so only newly typed text is sent.
-#[derive(Default)]
-struct SinkText {
-    sent: String,
-    composing: bool,
-    pending: Option<String>,
-}
-
-impl SinkText {
-    fn changed(&mut self, text: &str) -> String {
-        if self.composing {
-            self.pending = Some(text.to_owned());
-            return String::new();
-        }
-        self.commit(text)
-    }
-
-    fn composed(&mut self, composing: bool) -> String {
-        self.composing = composing;
-        if composing {
-            return String::new();
-        }
-        match self.pending.take() {
-            Some(text) => self.commit(&text),
-            None => String::new(),
-        }
-    }
-
-    fn commit(&mut self, text: &str) -> String {
-        if text.len() < self.sent.len() && self.sent.starts_with(text) {
-            let removed = self.sent[text.len()..].chars().count();
-            text.clone_into(&mut self.sent);
-            return "\x7f".repeat(removed);
-        }
-        let shared: usize = self.sent.chars().zip(text.chars()).take_while(|(a, b)| a == b).map(|(a, _)| a.len_utf8()).sum();
-        let typed = text[shared..].to_owned();
-        text.clone_into(&mut self.sent);
-        typed
-    }
 }
 
 /// Whether a terminal's hidden input holds the keyboard focus.
@@ -185,7 +143,6 @@ fn bound_keys() -> Vec<(String, String, Mods)> {
 
 pub fn terminal_view(props: TerminalViewProps) -> impl IntoElement {
     let sink = element_ref();
-    let sink_text = Rc::new(RefCell::new(SinkText::default()));
     let focused = signal(false);
     let area = signal((0.0f32, 0.0f32));
     let metrics = signal((8.0f32, 18.0f32));
@@ -367,65 +324,14 @@ pub fn terminal_view(props: TerminalViewProps) -> impl IntoElement {
     let mods_move = pressed_mods.clone();
     let mods_up = pressed_mods.clone();
 
-    let sink_change = props.pane.clone();
-    let sink_compose = props.pane.clone();
-    let sink_paste = props.pane.clone();
-    let sink_submit = props.pane.clone();
-    let st_change = sink_text.clone();
-    let st_compose = sink_text.clone();
+    let pane_text = props.pane.clone();
     let tick_input = props.tick;
-
-    let hidden_input = input()
-        .element_ref(&sink)
-        .absolute()
-        .left(px(PAD))
-        .top(px(PAD))
-        .w(px(1.0))
-        .h(px(18.0))
-        .pointer_events(PointerEvents::None)
-        .p_0()
-        .border(px(0.0))
-        .bg(AdaptiveColor::TRANSPARENT)
-        .text_color(AdaptiveColor::TRANSPARENT)
-        .opacity(0.02)
-        .caret(false)
-        .auto_correct(false)
-        .auto_capitalize(AutoCapitalize::None)
-        .paste_behavior(PasteBehavior::Report)
-        .submit_behavior(SubmitBehavior::Submit)
-        .value(String::new())
-        .label("终端")
-        .on_change(move |text: &str| {
-            let typed = st_change.borrow_mut().changed(text);
-            if !typed.is_empty() {
-                sink_change.send_text(&typed);
-                tick_input.update(|t| *t += 1);
-            }
-        })
-        .on_composition_change(move |c: &Composition| {
-            let typed = st_compose.borrow_mut().composed(c.composing);
-            if !typed.is_empty() {
-                sink_compose.send_text(&typed);
-            }
-        })
-        .on_paste(move |p: &PasteEvent| {
-            sink_paste.paste(&p.text);
-        })
-        .on_submit(move |_: &str| {
-            sink_submit.key("Enter", Mods::default());
-        })
-        .on_focus(move || {
-            focused.set(true);
-            crate::ui::terminal_view::TERMINAL_FOCUSED.store(true, std::sync::atomic::Ordering::Relaxed);
-        })
-        .on_blur(move || {
-            focused.set(false);
-            crate::ui::terminal_view::TERMINAL_FOCUSED.store(false, std::sync::atomic::Ordering::Relaxed);
-        });
 
     let pane_keys = props.pane.clone();
     let tick_keys = props.tick;
     view()
+        .element_ref(&sink)
+        .focusable(true)
         .flex_1()
         .min_h(px(0.0))
         .min_w(px(0.0))
@@ -434,6 +340,21 @@ pub fn terminal_view(props: TerminalViewProps) -> impl IntoElement {
         .capture_keys(nsh_core::keyboard::KeyCapture::Keys(
             ["ctrl+q", "f11"].iter().map(|k| nsh_core::keymap::Keystroke::parse_with(k, false).unwrap()).collect::<Vec<_>>().into(),
         ))
+        .on_text_input(move |text: &str| {
+            let filtered: String = text.chars().filter(|c| !c.is_control()).collect();
+            if !filtered.is_empty() {
+                pane_text.send_text(&filtered);
+                tick_input.update(|t| *t += 1);
+            }
+        })
+        .on_focus(move || {
+            focused.set(true);
+            crate::ui::terminal_view::TERMINAL_FOCUSED.store(true, std::sync::atomic::Ordering::Relaxed);
+        })
+        .on_blur(move || {
+            focused.set(false);
+            crate::ui::terminal_view::TERMINAL_FOCUSED.store(false, std::sync::atomic::Ordering::Relaxed);
+        })
         .on_key_down(move |e: &nsh_core::KeyEvent| {
             let k = e.key.to_lowercase();
             let m = e.modifiers;
@@ -536,5 +457,4 @@ pub fn terminal_view(props: TerminalViewProps) -> impl IntoElement {
             tick.update(|t| *t += 1);
         })
         .child(canvas(draw).absolute().top_0().left_0().right_0().bottom_0())
-        .child(hidden_input)
 }

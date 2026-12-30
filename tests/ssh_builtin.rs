@@ -16,6 +16,7 @@ struct Log {
     out: Arc<Mutex<Vec<u8>>>,
     events: Arc<Mutex<Vec<String>>>,
     sizes: Arc<Mutex<Vec<(u32, u32)>>>,
+    received: Arc<Mutex<Vec<u8>>>,
     disconnected: Arc<Mutex<Option<String>>>,
 }
 
@@ -152,6 +153,7 @@ impl server::Handler for TestServer {
     }
 
     async fn data(&mut self, channel: ChannelId, data: &[u8], session: &mut Session) -> Result<(), Self::Error> {
+        self.log.received.lock().unwrap().extend_from_slice(data);
         let mut echo = b"ECHO:".to_vec();
         echo.extend_from_slice(data);
         session.data(channel, echo)?;
@@ -409,4 +411,35 @@ fn host_key_changed_warns_and_replaces() {
     assert!(log.wait_for("READY", 10), "{}", log.text());
     t.close();
     srv2.shutdown.shutdown("done".into());
+}
+
+#[test]
+fn single_char_typing_and_backspace_sent_once() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("single-char");
+    setup_env(&dir);
+    let srv = start_server(new_key(), "pw", None, false);
+    let (t, log) = connect(&profile(srv.port, None));
+    accept_host(&t, &log);
+    assert!(log.wait_for("密码", 10), "{}", log.text());
+    t.write(b"pw\r");
+    assert!(log.wait_for("READY", 10), "{}", log.text());
+
+    let sequence: &[u8] = b"sudo andf\x7f\x7f\x7f\x7fdnf\rclear\rx";
+    for &b in sequence {
+        t.write(&[b]);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(5) {
+        if srv.log.received.lock().unwrap().len() >= sequence.len() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    let got = srv.log.received.lock().unwrap().clone();
+    assert_eq!(got, sequence, "server received unexpected bytes: {:?}", String::from_utf8_lossy(&got));
+    t.close();
+    srv.shutdown.shutdown("done".into());
 }
