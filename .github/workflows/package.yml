@@ -164,14 +164,53 @@ jobs:
             [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
             [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
             [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+            [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+            [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
             [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
             [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
             [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
             [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+            [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern short VkKeyScanW(char ch);
+            [DllImport("user32.dll", SetLastError=true)] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
             [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr LoadLibraryEx(string f, IntPtr h, uint flags);
             [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindResource(IntPtr h, IntPtr name, IntPtr type);
             [DllImport("kernel32.dll")] public static extern uint SizeofResource(IntPtr h, IntPtr res);
             [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+            [StructLayout(LayoutKind.Sequential)] public struct INPUT { public uint type; public INPUTUNION u; }
+            [StructLayout(LayoutKind.Explicit)] public struct INPUTUNION {
+              [FieldOffset(0)] public MOUSEINPUT mi;
+              [FieldOffset(0)] public KEYBDINPUT ki;
+            }
+            [StructLayout(LayoutKind.Sequential)] public struct MOUSEINPUT {
+              public int dx, dy; public uint mouseData, dwFlags, time; public IntPtr dwExtraInfo;
+            }
+            [StructLayout(LayoutKind.Sequential)] public struct KEYBDINPUT {
+              public ushort wVk, wScan; public uint dwFlags, time; public IntPtr dwExtraInfo;
+            }
+            public static uint ClickAt(int x, int y) {
+              SetCursorPos(x, y);
+              var arr = new INPUT[2];
+              arr[0].type = 0; arr[0].u.mi.dwFlags = 0x0002; // MOUSEEVENTF_LEFTDOWN
+              arr[1].type = 0; arr[1].u.mi.dwFlags = 0x0004; // MOUSEEVENTF_LEFTUP
+              return SendInput(2, arr, Marshal.SizeOf(typeof(INPUT)));
+            }
+            public static uint SendVk(ushort vk, bool extended) {
+              uint ext = extended ? 0x0001u : 0u;
+              var arr = new INPUT[2];
+              arr[0].type = 1; arr[0].u.ki.wVk = vk; arr[0].u.ki.dwFlags = ext;
+              arr[1].type = 1; arr[1].u.ki.wVk = vk; arr[1].u.ki.dwFlags = ext | 0x0002u; // KEYEVENTF_KEYUP
+              return SendInput(2, arr, Marshal.SizeOf(typeof(INPUT)));
+            }
+            public static uint SendText(string s) {
+              uint total = 0;
+              foreach (char c in s) {
+                short v = VkKeyScanW(c);
+                ushort vk = (ushort)(v & 0xFF);
+                total += SendVk(vk, false);
+                System.Threading.Thread.Sleep(25);
+              }
+              return total;
+            }
           }
           "@
 
@@ -269,6 +308,7 @@ jobs:
             $st.ReadTimeout = 500
             $msg = [Text.Encoding]::UTF8.GetBytes("VoiletXterm Windows smoke test`r`n0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ`r`nThe quick brown fox jumps over the lazy dog`r`n")
             $st.Write($msg, 0, $msg.Length); $st.Flush()
+            [IO.File]::WriteAllBytes($outPath, [byte[]]@())
             $buf = New-Object byte[] 4096
             $all = New-Object System.Collections.Generic.List[byte]
             $deadline = (Get-Date).AddSeconds(30)
@@ -297,26 +337,40 @@ jobs:
           if ($term.HasExited) { throw "voiletxterm.exe (telnet) exited prematurely with code $($term.ExitCode)" }
           Capture $term "windows-terminal"
 
-          # Send real Windows keystrokes (including typos + backspaces + Enter + Home + single char)
+          # Send real Windows keystrokes via Win32 SendInput (typos + backspaces + Enter + Home + single char)
           # and verify the remote side receives exact bytes once with zero history replay.
           $th = Find-AppWindow $term.Id
           if ($th -ne [IntPtr]::Zero) {
+            $tr = New-Object VxWin+RECT
+            [void][VxWin]::GetWindowRect($th, [ref]$tr)
+            $cx = [int](($tr.L + $tr.R) / 2)
+            $cy = [int](($tr.T + $tr.B) / 2)
+            $clickSent = [VxWin]::ClickAt($cx, $cy)
             [void][VxWin]::SetForegroundWindow($th)
             Start-Sleep -Milliseconds 400
-            [System.Windows.Forms.SendKeys]::SendWait("sudo andf")
-            Start-Sleep -Milliseconds 150
-            [System.Windows.Forms.SendKeys]::SendWait("{BACKSPACE}{BACKSPACE}{BACKSPACE}{BACKSPACE}")
-            Start-Sleep -Milliseconds 150
-            [System.Windows.Forms.SendKeys]::SendWait("dnf{ENTER}")
-            Start-Sleep -Milliseconds 150
-            [System.Windows.Forms.SendKeys]::SendWait("clear{ENTER}")
-            Start-Sleep -Milliseconds 150
-            [System.Windows.Forms.SendKeys]::SendWait("{HOME}x")
+            $fg = [VxWin]::GetForegroundWindow()
+            Write-Output "===VX_WIN_KEYSTROKE_TARGET=== hwnd=$th fg=$fg clickSent=$clickSent inputSize=$([Runtime.InteropServices.Marshal]::SizeOf([VxWin+INPUT]))"
+            $sent = 0
+            $sent += [VxWin]::SendText("sudo andf")
+            Start-Sleep -Milliseconds 120
+            for ($b = 0; $b -lt 4; $b++) { $sent += [VxWin]::SendVk(0x08, $false); Start-Sleep -Milliseconds 25 }
+            Start-Sleep -Milliseconds 120
+            $sent += [VxWin]::SendText("dnf")
+            $sent += [VxWin]::SendVk(0x0D, $false)
+            Start-Sleep -Milliseconds 120
+            $sent += [VxWin]::SendText("clear")
+            $sent += [VxWin]::SendVk(0x0D, $false)
+            Start-Sleep -Milliseconds 120
+            $sent += [VxWin]::SendVk(0x24, $true)
+            Start-Sleep -Milliseconds 50
+            $sent += [VxWin]::SendText("x")
+            Write-Output "===VX_WIN_KEYSTROKE_SENT=== events=$sent"
             Start-Sleep -Seconds 2
           }
 
           Stop-Process -Id $term.Id -Force -ErrorAction SilentlyContinue
           Start-Sleep -Milliseconds 500
+          Receive-Job $server -ErrorAction SilentlyContinue
           Stop-Job $server -ErrorAction SilentlyContinue
 
           if (-not (Test-Path $recvFile)) {
