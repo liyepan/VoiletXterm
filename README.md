@@ -2,7 +2,7 @@
 
 基于 **Rust + Native Shell 0.11.1** 构建的原生跨平台终端工作台，采用 Native Shell 原生桌面 UI 风格，支持 **SSH / Telnet / 串口** 连接。v3.0.0 起不再依赖 JVM、Kotlin 或 Compose。
 
-![VoiletXterm 3.2.1](docs/screenshot.png)
+![VoiletXterm 3.2.2](docs/screenshot.png)
 
 ## 核心特性
 
@@ -39,8 +39,8 @@ voiletxterm --help                          # 查看帮助
 cargo test                                  # 运行全部测试（含真实 GNU nano 端到端测试）
 cargo build --release                       # 构建 target/release/voiletxterm
 ./packaging/stage-linux.sh build/stage      # 组装 Linux 安装目录
-./packaging/build-deb.sh build/stage 3.2.1 amd64 dist
-./packaging/build-rpm.sh build/stage 3.2.1 x86_64 dist
+./packaging/build-deb.sh build/stage 3.2.2 amd64 dist
+./packaging/build-rpm.sh build/stage 3.2.2 x86_64 dist
 ```
 
 ## 第三方许可

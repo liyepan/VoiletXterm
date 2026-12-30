@@ -314,7 +314,7 @@ jobs:
               export PATH="/c/Program Files (x86)/NSIS:$PATH"
             fi
           fi
-          makensis \
+          makensis -INPUTCHARSET UTF8 \
             -DAPP_VERSION="${APP_VERSION}" \
             -DDEPLOY_DIR="$(cygpath -w "$PWD/build/deploy")" \
             -DICON_FILE="$(cygpath -w "$PWD/packaging/voiletxterm.ico")" \
@@ -322,6 +322,24 @@ jobs:
             packaging/windows/installer.nsi
 
           ls -lh dist
+
+      - name: 验证 NSIS 安装包中文显示
+        shell: pwsh
+        run: |
+          $installer = "dist/voiletxterm-$env:APP_VERSION-windows-x86_64-setup.exe"
+          python packaging/windows/check-installer-strings.py $installer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./packaging/windows/verify-installer.ps1 -Installer $installer
+
+      - name: 上传 NSIS 安装包截图
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer-screenshots
+          path: |
+            windows-smoke/windows-installer-*.jpg
+            windows-smoke/windows-uninstaller-*.jpg
+          if-no-files-found: warn
 
       - name: 上传产物
         uses: actions/upload-artifact@v4
