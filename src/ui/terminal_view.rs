@@ -179,41 +179,6 @@ pub fn terminal_view(props: TerminalViewProps) -> impl IntoElement {
         });
     }
 
-    // Key bindings while focused.
-    {
-        let pane = props.pane.clone();
-        let on_shortcut = props.on_shortcut.clone();
-        let tick = props.tick;
-        effect(move || {
-            if !focused.get() {
-                return;
-            }
-            let opts = KeyOptions { when: nsh_core::keymap::When::Always, repeat: true, for_focus: true, ..Default::default() };
-            for (keys, name, m) in bound_keys() {
-                let pane = pane.clone();
-                on_key_with(&keys, opts, move |_| {
-                    pane.poll();
-                    pane.key(&name, m);
-                    tick.update(|t| *t += 1);
-                });
-            }
-            for (keys, action) in [
-                ("ctrl+shift+c", AppShortcut::Copy),
-                ("ctrl+shift+v", AppShortcut::Paste),
-                ("ctrl+shift+f", AppShortcut::Search),
-                ("ctrl+shift+d", AppShortcut::Split),
-                ("ctrl+=", AppShortcut::ZoomIn),
-                ("ctrl+shift+=", AppShortcut::ZoomIn),
-                ("ctrl+plus", AppShortcut::ZoomIn),
-                ("ctrl+-", AppShortcut::ZoomOut),
-                ("ctrl+0", AppShortcut::ZoomReset),
-            ] {
-                let h = on_shortcut.clone();
-                on_key_with(keys, opts, move |_| h(action));
-            }
-        });
-    }
-
     let font_size = props.font_size;
     let tick = props.tick;
     let pane_draw = props.pane.clone();
@@ -327,7 +292,31 @@ pub fn terminal_view(props: TerminalViewProps) -> impl IntoElement {
     let pane_text = props.pane.clone();
     let tick_input = props.tick;
 
+    let capture_strokes: Vec<nsh_core::keymap::Keystroke> = bound_keys()
+        .into_iter()
+        .map(|(k, _, _)| k)
+        .chain(
+            [
+                "ctrl+q",
+                "f11",
+                "ctrl+shift+c",
+                "ctrl+shift+v",
+                "ctrl+shift+f",
+                "ctrl+shift+d",
+                "ctrl+=",
+                "ctrl+shift+=",
+                "ctrl+plus",
+                "ctrl+-",
+                "ctrl+0",
+            ]
+            .into_iter()
+            .map(str::to_string),
+        )
+        .filter_map(|k| nsh_core::keymap::Keystroke::parse_with(&k, false).ok())
+        .collect();
+
     let pane_keys = props.pane.clone();
+    let shortcut_keys = props.on_shortcut.clone();
     let tick_keys = props.tick;
     view()
         .element_ref(&sink)
@@ -337,9 +326,7 @@ pub fn terminal_view(props: TerminalViewProps) -> impl IntoElement {
         .min_w(px(0.0))
         .overflow_hidden()
         .relative()
-        .capture_keys(nsh_core::keyboard::KeyCapture::Keys(
-            ["ctrl+q", "f11"].iter().map(|k| nsh_core::keymap::Keystroke::parse_with(k, false).unwrap()).collect::<Vec<_>>().into(),
-        ))
+        .capture_keys(nsh_core::keyboard::KeyCapture::Keys(capture_strokes.into()))
         .on_text_input(move |text: &str| {
             let filtered: String = text.chars().filter(|c| !c.is_control()).collect();
             if !filtered.is_empty() {
@@ -356,18 +343,52 @@ pub fn terminal_view(props: TerminalViewProps) -> impl IntoElement {
             crate::ui::terminal_view::TERMINAL_FOCUSED.store(false, std::sync::atomic::Ordering::Relaxed);
         })
         .on_key_down(move |e: &nsh_core::KeyEvent| {
-            let k = e.key.to_lowercase();
-            let m = e.modifiers;
-            #[cfg(not(target_os = "linux"))]
-            if m.ctrl && !m.alt && !m.shift && k == "q" {
-                pane_keys.poll();
-                pane_keys.key("q", Mods { ctrl: true, ..Mods::default() });
-                tick_keys.update(|t| *t += 1);
+            if e.is_composing {
                 return;
             }
-            if k == "f11" && !m.ctrl && !m.alt && !m.shift {
-                pane_keys.poll();
-                pane_keys.key("F11", Mods::default());
+            let m = e.modifiers;
+            let kl = e.key.to_lowercase();
+            // App shortcuts.
+            if m.ctrl && m.shift && !m.alt && !m.cmd {
+                let action = match kl.as_str() {
+                    "c" => Some(AppShortcut::Copy),
+                    "v" => Some(AppShortcut::Paste),
+                    "f" => Some(AppShortcut::Search),
+                    "d" => Some(AppShortcut::Split),
+                    "=" | "+" => Some(AppShortcut::ZoomIn),
+                    _ => None,
+                };
+                if let Some(a) = action {
+                    shortcut_keys(a);
+                    return;
+                }
+            }
+            if m.ctrl && !m.shift && !m.alt && !m.cmd {
+                let action = match kl.as_str() {
+                    "=" | "+" => Some(AppShortcut::ZoomIn),
+                    "-" => Some(AppShortcut::ZoomOut),
+                    "0" => Some(AppShortcut::ZoomReset),
+                    _ => None,
+                };
+                if let Some(a) = action {
+                    shortcut_keys(a);
+                    return;
+                }
+            }
+            // Leave Alt+F4 to the window manager.
+            if m.alt && !m.ctrl && kl == "f4" {
+                return;
+            }
+            // On Linux, Ctrl+Q is intercepted by the platform hook (CTRL_Q_PENDING).
+            #[cfg(target_os = "linux")]
+            if m.ctrl && !m.alt && !m.shift && !m.cmd && kl == "q" {
+                return;
+            }
+            let mods = mods_of(&m);
+            // Only forward named non-text keys and Ctrl/Alt combos; plain typing
+            // arrives exclusively through on_text_input.
+            pane_keys.poll();
+            if pane_keys.key(&e.key, mods) {
                 tick_keys.update(|t| *t += 1);
             }
         })

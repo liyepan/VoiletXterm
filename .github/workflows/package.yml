@@ -349,7 +349,7 @@ jobs:
             [void][VxWin]::SetForegroundWindow($th)
             Start-Sleep -Milliseconds 400
             $fg = [VxWin]::GetForegroundWindow()
-            Write-Output "===VX_WIN_KEYSTROKE_TARGET=== hwnd=$th fg=$fg clickSent=$clickSent inputSize=$([Runtime.InteropServices.Marshal]::SizeOf([VxWin+INPUT]))"
+            Write-Output "===VX_WIN_KEYSTROKE_TARGET=== hwnd=$th fg=$fg clickSent=$clickSent inputSize=$([Runtime.InteropServices.Marshal]::SizeOf([type][VxWin+INPUT]))"
             $sent = 0
             $sent += [VxWin]::SendText("sudo andf")
             Start-Sleep -Milliseconds 120
